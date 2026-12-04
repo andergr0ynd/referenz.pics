@@ -28,13 +28,12 @@
 
 ## Приложение для Windows — новая тестовая версия
 
-**[Скачать установщик .exe](https://github.com/andergr0ynd/referenz.pics/releases/download/v2.81/referenz-desktop-setup.exe)** · [Переносимый EXE](https://github.com/andergr0ynd/referenz.pics/releases/download/v2.81/referenz-desktop.exe) · [Что нового](https://github.com/andergr0ynd/referenz.pics/releases/tag/v2.81)
+**[Скачать установщик .exe](https://github.com/andergr0ynd/referenz.pics/releases/download/v2.81/referenz-desktop-setup.exe)** · [Что нового](https://github.com/andergr0ynd/referenz.pics/releases/tag/v2.81)
 
 Windows 10/11 x64. Аккаунт, снимки, альбомы и настройки — через сайт в приложении. Форумы — отдельными вкладками. **Ctrl+Shift+F8** снимает активное окно с предпросмотром перед загрузкой. Установщик создаёт ярлык в меню «Пуск»; удалить приложение можно через настройки Windows.
 
 Требуется WebView2 Runtime, .NET уже включён в EXE. Это первая тестовая версия 0.1.0: проверены запуск и локальный тест передачи файла, но реальные соцсети, платежи и все игровые сборки не проверялись. Полноэкранный захват может быть чёрным; используйте предпросмотр. **Браузер внутри GTA остаётся в Lua**, приложение его не заменяет.
 
-[Исходники и инструкция](desktop/README.txt). Сборка: .NET 10 SDK и NSIS 3; `powershell -File desktop/build.ps1 -NsisCompiler путь-к-makensis.exe`. Автообновление приложения пока ручное.
 
 ---
 
@@ -204,7 +203,7 @@ GTA San Andreas/
 | [images](images) | Логотип, оформление README и снимки интерфейса |
 | [.github/ISSUE_TEMPLATE](.github/ISSUE_TEMPLATE) | Форма сообщения об ошибке |
 
-Этот репозиторий содержит **игровой Lua-скрипт и исходники Windows-приложения**. Сам сервис доступен на [referenz.pics](https://referenz.pics).
+Этот репозиторий содержит **игровой Lua-скрипт**. Установщик приложения доступен в разделе Releases. Сам сервис доступен на [referenz.pics](https://referenz.pics).
 
 </details>
 

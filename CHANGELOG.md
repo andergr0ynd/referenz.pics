@@ -5,7 +5,6 @@
 ## Что скачать
 
 - **referenz-desktop-setup.exe** — рекомендуемый установщик для Windows 10/11 x64.
-- **referenz-desktop.exe** — переносимое приложение одним EXE, без установки.
 - **referenz.pics.lua** — Lua 2.81 для папки moonloader.
 - **referenz.pics.zip** — Lua с инструкцией.
 - **changelog-2.81.bbcode.txt** — текст обновления для Blast.hk.
