@@ -5,8 +5,6 @@
 <p align="center">
   <a href="https://github.com/andergr0ynd/referenz.pics/releases/latest/download/referenz.pics.lua"><img src="images/download-script.svg" width="285" alt="Скачать referenz.pics.lua версии 2.81"></a>
   &nbsp;
-  <a href="https://github.com/andergr0ynd/referenz.pics/releases/latest/download/referenz.pics.zip"><img src="images/download-package.svg" width="285" alt="Скачать архив со скриптом и инструкцией"></a>
-  &nbsp;
   <a href="https://www.blast.hk/threads/257840/"><img src="images/download-blast.svg" width="285" alt="Открыть тему referenz.pics на Blast.hk"></a>
 </p>
 
@@ -28,7 +26,7 @@
 
 ## Приложение для Windows — новая тестовая версия
 
-**[Скачать установщик .exe](https://github.com/andergr0ynd/referenz.pics/releases/download/v2.81/referenz-desktop-setup.exe)** · [Что нового](https://github.com/andergr0ynd/referenz.pics/releases/tag/v2.81)
+**[Скачать установщик .exe](https://github.com/andergr0ynd/referenz.pics/releases/download/v2.81/referenz-desktop-setup.exe)** · [Файлы выпуска](https://github.com/andergr0ynd/referenz.pics/releases/tag/v2.81)
 
 Windows 10/11 x64. Аккаунт, снимки, альбомы и настройки — через сайт в приложении. Форумы — отдельными вкладками. **Ctrl+Shift+F8** снимает активное окно с предпросмотром перед загрузкой. Установщик создаёт ярлык в меню «Пуск»; удалить приложение можно через настройки Windows.
 
@@ -59,7 +57,7 @@ GTA San Andreas/
     └── referenz.pics.lua
 ```
 
-Можно скачать [архив](https://github.com/andergr0ynd/referenz.pics/releases/latest/download/referenz.pics.zip) и распаковать его в `moonloader`. В архиве — скрипт и инструкция; библиотеки устанавливаются отдельно.
+Библиотеки устанавливаются отдельно; готовый Lua-файл скачивается по ссылке выше.
 
 **3. Зайдите в игру и введите `/referenz`.** Если игра уже запущена, сначала нажмите **Ctrl+R** или перезагрузите скрипты.
 
