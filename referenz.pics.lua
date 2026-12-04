@@ -1,11 +1,11 @@
 -- referenz.pics: вход в аккаунт и F8 на сайт.
 -- Скопировать в moonloader/referenz.pics.lua и нажать Ctrl+R.
 -- /referenz — окно. /referenz update или /refupdate — проверка обновления.
--- Форумы — WebView2 (AZChrome).
+-- Форумы — внутриигровой WebView2; HWND определяется без чтения памяти GTA.
 
 script_name('referenz.pics')
 script_author('referenz.pics')
-script_version('2.79')
+script_version('2.81')
 
 local ffi = require 'ffi'
 local inicfg = require 'inicfg'
@@ -924,18 +924,7 @@ function kickLogo()
 end
 
 function openForumTopic()
-  pcall(ffi.cdef, [[
-    void* __stdcall ShellExecuteA(void* hwnd, const char* op, const char* file,
-      const char* params, const char* dir, int show);
-  ]])
-  local opened = false
-  pcall(function()
-    ffi.load('Shell32').ShellExecuteA(nil, 'open', FORUM_URL, nil, nil, 1)
-    opened = true
-  end)
-  if not opened then
-    os.execute('cmd /c start "" "' .. FORUM_URL .. '"')
-  end
+  return openReferenzCef(FORUM_URL)
 end
 
 function drawBrandHeader(lib, width, withVersion)
@@ -1182,6 +1171,7 @@ int CreateProcessA(const char* app, char* cmd, void* pa, void* ta, int inherit, 
 end)
 pcall(ffi.cdef, 'int ScreenToClient(void* hwnd, POINT* pt);')
 pcall(ffi.cdef, 'void* GetParent(void* hwnd);')
+pcall(ffi.cdef, 'void* __stdcall GetActiveWindow(void);')
 pcall(ffi.cdef, 'short __stdcall GetAsyncKeyState(int vKey);')
 
 
@@ -2094,19 +2084,20 @@ function azPageReady()
 end
 
 function azGameHwnd()
+  -- Resolve HWND through Win32 only. A fixed GTA memory address is unsafe on
+  -- other executable builds; pcall cannot catch a native access violation.
   local function mine(h)
     if h == nil or user32.IsWindow(h) == 0 then return false end
-    local b = ffi.new('unsigned long[1]')
-    user32.GetWindowThreadProcessId(h, ffi.cast('void*', b))
-    return tonumber(b[0]) == azPid
+    local pid = ffi.new('unsigned long[1]')
+    user32.GetWindowThreadProcessId(h, pid)
+    return tonumber(pid[0]) == azPid
   end
-  local h = user32.FindWindowA('Grand theft auto San Andreas', nil)
-  if mine(h) then return h end
-  local ok, v = pcall(readMemory, 0x00C8CF88, 4, false)
-  if ok and v and v ~= 0 then
-    h = ffi.cast('void*', v)
-    if mine(h) then return h end
-  end
+  local foreground = user32.GetForegroundWindow()
+  if mine(foreground) then return foreground end
+  local found = user32.FindWindowA('Grand theft auto San Andreas', nil)
+  if mine(found) then return found end
+  local ok, active = pcall(function() return user32.GetActiveWindow() end)
+  if ok and mine(active) then return active end
   return nil
 end
 
@@ -2118,7 +2109,7 @@ function azSpawn(cmdline, keep)
   local pi = ffi.new('AZ_PI')
   local buf = ffi.new('char[?]', #cmdline + 1)
   ffi.copy(buf, cmdline)
-  local ok = kernel32.CreateProcessA(nil, buf, nil, nil, 0, 0x08000000, nil, nil, ffi.cast('void*', si), ffi.cast('void*', pi)) ~= 0
+  local ok = kernel32.CreateProcessA(nil, buf, nil, nil, 0, 0x08000000, nil, nil, si, pi) ~= 0
   if not ok then return nil end
   local pid = tonumber(pi.dwProcessId)
   kernel32.CloseHandle(pi.hThread)
@@ -2198,6 +2189,7 @@ end
 function azStartHelper()
   local blobs = azLoadBlobs()
   if not blobs then return azFail(az.err ~= '' and az.err or 'данные браузера повреждены') end
+  azLog('browser start: resolving game window without GTA memory reads')
   local hwnd = azGameHwnd()
   if not hwnd then return azFail('не найдено окно игры') end
   kernel32.CreateDirectoryA(AZ_DIR, nil)
