@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/andergr0ynd/referenz.pics/releases/latest/download/referenz.pics.lua"><img src="images/download-script.svg" width="285" alt="Скачать referenz.pics.lua версии 2.83"></a>
+  <a href="https://github.com/andergr0ynd/referenz.pics/releases/latest/download/referenz.pics.lua"><img src="images/download-script.svg" width="285" alt="Скачать referenz.pics.lua версии 2.84"></a>
   &nbsp;
   <a href="https://www.blast.hk/threads/257840/"><img src="images/download-blast.svg" width="285" alt="Открыть тему referenz.pics на Blast.hk"></a>
 </p>
 
 <p align="center">
-  <strong>Версия 2.83</strong> · Windows · SA-MP · MoonLoader<br>
+  <strong>Версия 2.84</strong> · Windows · SA-MP · MoonLoader<br>
   Скриншоты из игры — на <a href="https://referenz.pics">referenz.pics</a> или ImgBB, одним нажатием <strong>F8</strong>.
 </p>
 

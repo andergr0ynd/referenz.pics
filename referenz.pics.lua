@@ -5,7 +5,7 @@
 
 script_name('referenz.pics')
 script_author('referenz.pics')
-script_version('2.83')
+script_version('2.84')
 
 local ffi = require 'ffi'
 local inicfg = require 'inicfg'
@@ -693,6 +693,17 @@ function v4(lib, c)
   return lib.ImVec4(c[1], c[2], c[3], c[4] or 1)
 end
 
+function pushStyleMetric(lib, name, a, b)
+  local id = lib.StyleVar and lib.StyleVar[name]
+  if id == nil then return false end
+  -- mimgui exposes two typed functions; old imgui uses PushStyleVar.
+  local push = b ~= nil and lib.PushStyleVarVec2 or lib.PushStyleVarFloat
+  push = push or lib.PushStyleVar
+  if not push then return false end
+  local value = b ~= nil and lib.ImVec2(a, b) or a
+  return pcall(push, id, value)
+end
+
 function pushHardStyle(lib)
   local nCol, nVar = 0, 0
   local function col(name, c)
@@ -703,15 +714,7 @@ function pushHardStyle(lib)
     end
   end
   local function var(name, a, b)
-    if lib.StyleVar and lib.StyleVar[name] ~= nil then
-      local ok
-      if b ~= nil then
-        ok = pcall(lib.PushStyleVar, lib.StyleVar[name], lib.ImVec2(a, b))
-      else
-        ok = pcall(lib.PushStyleVar, lib.StyleVar[name], a)
-      end
-      if ok then nVar = nVar + 1 end
-    end
+    if pushStyleMetric(lib, name, a, b) then nVar = nVar + 1 end
   end
   col('Text', PAL.text)
   col('TextDisabled', PAL.muted)
@@ -971,8 +974,8 @@ function drawUpdatePanel(lib, compact)
   end
 end
 
-function drawLoginWindow()
-  local lib = imgui or old_imgui
+function drawLoginWindow(lib)
+  lib = lib or imgui or old_imgui
   if not lib then return end
   local nCol, nVar = pushHardStyle(lib)
   if lib.SetNextWindowSize then
@@ -984,9 +987,9 @@ function drawLoginWindow()
   end)
   local visible = true
   if ui.ready == 'mimgui' then
-    visible = imgui.Begin('##referenz', ui.show, windowFlags(lib))
+    visible = lib.Begin('##referenz', ui.show, windowFlags(lib))
   else
-    visible = old_imgui.Begin('referenz.pics')
+    visible = lib.Begin('referenz.pics')
     old_imgui.ShowCursor = true
   end
   if visible then
@@ -3173,9 +3176,9 @@ function availableWidth(lib)
 end
 
 function beginCard(lib, id, size)
-  lib.PushStyleVar(lib.StyleVar.WindowPadding, lib.ImVec2(10, 10))
+  local pushed = pushStyleMetric(lib, 'WindowPadding', 10, 10)
   lib.BeginChild(id, size, true)
-  lib.PopStyleVar()
+  if pushed then lib.PopStyleVar() end
 end
 
 function wrappedText(lib, text, muted)
@@ -3526,9 +3529,9 @@ function drawShotPane(lib, list, kind)
     local thumbW = math.max(48, availableWidth(lib) - 8)
     local clicked = false
     if tex then
-      lib.PushStyleVar(lib.StyleVar.FramePadding, lib.ImVec2(2, 2))
+      local pushed = pushStyleMetric(lib, 'FramePadding', 2, 2)
       clicked = lib.ImageButton(tex, lib.ImVec2(thumbW, thumbW * 9 / 16))
-      lib.PopStyleVar()
+      if pushed then lib.PopStyleVar() end
     end
     local label = (picked and 'Выбран' or item.id:sub(1, 8)) .. '##pick'
     if lib.Button(label, lib.ImVec2(-1, 26)) then clicked = true end
@@ -3783,8 +3786,9 @@ function drawForumBar(lib)
         local nx, ny = clampBrowser(x + dx, y + dy, bw, bh)
         cefView.x, cefView.y = nx, ny
         az.sent.view = nil
-        if lib.SetWindowPos then
-          lib.SetWindowPos(lib.ImVec2(cefView.x * sx, math.max(0, cefView.y * sy - barH)))
+        local setWindowPos = lib.SetWindowPosVec2 or lib.SetWindowPos
+        if setWindowPos then
+          setWindowPos(lib.ImVec2(cefView.x * sx, math.max(0, cefView.y * sy - barH)))
         end
       end
       barDragX, barDragY = mx, my
@@ -3903,8 +3907,8 @@ function albumEditor(lib)
   lib.EndChild()
 end
 
-function drawReferenzHub()
-  local lib = imgui
+function drawReferenzHub(lib)
+  lib = lib or imgui
   if not lib then return end
   hub.decoded = false
   local sw, sh = getScreenResolution()
@@ -4009,6 +4013,70 @@ function scriptWantsMouse()
   return false
 end
 
+-- Balance ImGui scopes after a Lua exception before drawing a readable error.
+-- A plain pcall would leave BeginChild/style stacks open and hide the cause.
+function renderWindowSafely(draw, lib)
+  local scopes = {}
+  local opens = {
+    Begin='window', BeginChild='child', PushStyleColor='color', PushStyleColorU32='color',
+    PushStyleVarFloat='var', PushStyleVarVec2='var', PushStyleVar='var',
+    PushIDStr='id', PushIDInt='id', PushItemWidth='width', PushTextWrapPos='wrap',
+  }
+  local closes = {End='window', EndChild='child', PopStyleColor='color', PopStyleVar='var', PopID='id', PopItemWidth='width', PopTextWrapPos='wrap'}
+  local function remove(kind, count)
+    for _ = 1, count do
+      for i = #scopes, 1, -1 do
+        if scopes[i] == kind then table.remove(scopes, i); break end
+      end
+    end
+  end
+  local proxy = setmetatable({}, {__index=function(t, key)
+    local fn = lib[key]
+    if not fn or not (opens[key] or closes[key]) then return fn end
+    local wrapped = function(...)
+      local result = fn(...)
+      if opens[key] then scopes[#scopes + 1] = opens[key]
+      else
+        local count = (key == 'PopStyleColor' or key == 'PopStyleVar') and (tonumber((...)) or 1) or 1
+        remove(closes[key], count)
+      end
+      return result
+    end
+    rawset(t, key, wrapped)
+    return wrapped
+  end})
+  local ok, err = pcall(draw, proxy)
+  if ok then return true end
+  local unwind = {window='End', child='EndChild', color='PopStyleColor', var='PopStyleVar', id='PopID', width='PopItemWidth', wrap='PopTextWrapPos'}
+  for i = #scopes, 1, -1 do
+    local close = lib[unwind[scopes[i]]]
+    if close then pcall(close) end
+  end
+  local message = tostring(err)
+  if ui.renderError ~= message then print('[referenz.pics] UI error: ' .. message) end
+  ui.renderError = message
+  return false, message
+end
+
+function drawRenderError(lib)
+  local sw, sh = getScreenResolution()
+  lib.SetNextWindowSize(lib.ImVec2(math.min(520, sw - 24), 230), 1)
+  lib.SetNextWindowPos(lib.ImVec2(sw / 2, sh / 2), 1, lib.ImVec2(0.5, 0.5))
+  if lib.Begin('referenz.pics##uierror', nil, 2 + 32) then
+    lib.TextUnformatted('Не удалось показать интерфейс')
+    lib.TextWrapped('%s', ui.renderError or '')
+    lib.TextWrapped('%s', 'Ошибка записана в moonloader.log. Пришлите строку «UI error», если проблема повторяется.')
+    if lib.Button('Повторить', lib.ImVec2(140, 32)) then ui.renderError = nil end
+    lib.SameLine()
+    if lib.Button('Закрыть', lib.ImVec2(140, 32)) then
+      ui.renderError = nil
+      closeReferenzHub()
+      closeWindow()
+    end
+  end
+  lib.End()
+end
+
 local uiFrame
 if ui.ready == 'mimgui' then
   imgui.OnInitialize(function()
@@ -4029,8 +4097,11 @@ if ui.ready == 'mimgui' then
     end
     imgui.DisableInput = false
     pcall(bakePendingTex)
-    if ui.show and ui.show[0] then pcall(drawLoginWindow) end
-    if ui.hub and ui.hub[0] then pcall(drawReferenzHub) end
+    if not ui.renderError then
+      if ui.show and ui.show[0] then renderWindowSafely(drawLoginWindow, imgui) end
+      if not ui.renderError and ui.hub and ui.hub[0] then renderWindowSafely(drawReferenzHub, imgui) end
+    end
+    if ui.renderError then drawRenderError(imgui) end
   end)
 end
 
