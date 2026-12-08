@@ -5,7 +5,7 @@
 
 script_name('referenz.pics')
 script_author('referenz.pics')
-script_version('2.81')
+script_version('2.82')
 
 local ffi = require 'ffi'
 local inicfg = require 'inicfg'
@@ -1173,6 +1173,7 @@ pcall(ffi.cdef, 'int ScreenToClient(void* hwnd, POINT* pt);')
 pcall(ffi.cdef, 'void* GetParent(void* hwnd);')
 pcall(ffi.cdef, 'void* __stdcall GetActiveWindow(void);')
 pcall(ffi.cdef, 'short __stdcall GetAsyncKeyState(int vKey);')
+pcall(ffi.cdef, 'int __stdcall IsWindowUnicode(void* hwnd);')
 
 
 -- WebView2 helper (AZChrome), embedded.
@@ -1186,17 +1187,37 @@ $enc = New-Object System.Text.UTF8Encoding($false)
 try {
     [IO.File]::WriteAllText($st, 'working', $enc)
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $version = '1.0.4370.26'
     $bin = Join-Path $Dir 'bin'
     New-Item -ItemType Directory -Force -Path (Join-Path $bin 'x64') | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $bin 'x86') | Out-Null
-    $pkg = Join-Path $Dir 'webview2.nupkg'
-    (New-Object Net.WebClient).DownloadFile('https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2', $pkg)
+    $pkg = Join-Path $Dir ('webview2-' + $version + '.nupkg')
+    $urls = @(
+        ('https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/' + $version + '/microsoft.web.webview2.' + $version + '.nupkg')
+        ('https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/' + $version)
+    )
+    $downloaded = $false
+    foreach ($url in $urls) {
+        $response = $null; $inputStream = $null; $outputStream = $null
+        try {
+            $request = [Net.WebRequest]::Create($url)
+            $request.Timeout = 30000; $request.ReadWriteTimeout = 30000
+            $response = $request.GetResponse()
+            $inputStream = $response.GetResponseStream()
+            $outputStream = [IO.File]::Create($pkg)
+            $inputStream.CopyTo($outputStream)
+            $downloaded = $true
+            break
+        } catch { $downloadError = $_.Exception.Message }
+        finally { if ($outputStream) { $outputStream.Dispose() }; if ($inputStream) { $inputStream.Dispose() }; if ($response) { $response.Dispose() } }
+    }
+    if (-not $downloaded) { throw ('WebView2 download failed: ' + $downloadError) }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($pkg)
     try {
         $map = @(
-            @('^lib/net4\d*/Microsoft\.Web\.WebView2\.Core\.dll$', 'Microsoft.Web.WebView2.Core.dll'),
-            @('^lib/net4\d*/Microsoft\.Web\.WebView2\.WinForms\.dll$', 'Microsoft.Web.WebView2.WinForms.dll'),
+            @('^lib/net462/Microsoft\.Web\.WebView2\.Core\.dll$', 'Microsoft.Web.WebView2.Core.dll'),
+            @('^lib/net462/Microsoft\.Web\.WebView2\.WinForms\.dll$', 'Microsoft.Web.WebView2.WinForms.dll'),
             @('^runtimes/win-x64/native/WebView2Loader\.dll$', 'x64\WebView2Loader.dll'),
             @('^runtimes/win-x86/native/WebView2Loader\.dll$', 'x86\WebView2Loader.dll')
         )
@@ -1206,7 +1227,7 @@ try {
             [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $bin $m[1]), $true)
         }
     } finally { $zip.Dispose() }
-    Remove-Item $pkg -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText((Join-Path $bin 'sdk-version.txt'), $version, $enc)
     [IO.File]::WriteAllText($st, 'ok', $enc)
 } catch {
     $msg = ($_.Exception.Message -replace '[\r\n]+', ' ')
@@ -1252,6 +1273,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -1275,7 +1297,7 @@ public static class AzApp
         Application.EnableVisualStyles();
         AzForm f = new AzForm(dir, owner, gamePid, sid, gm != 0);
         f.Boot();
-        Application.Run();
+        Application.Run(f);
     }
 }
 
@@ -1333,6 +1355,10 @@ public class AzForm : Form
     int btnMask = 0;
     string heldBtn = "none";
     string recover = null;
+    bool browserFocused;
+    int pendingSurrogate;
+    Task inputQueue = Task.FromResult(0);
+    public Func<string> ReadClipboardText = delegate { return Clipboard.ContainsText() ? Clipboard.GetText() : ""; };
 
     public AzForm(string dir, IntPtr owner, int gamePid, string sid, bool gm)
     {
@@ -1345,8 +1371,12 @@ public class AzForm : Form
         StartPosition = FormStartPosition.Manual;
         BackColor = Color.FromArgb(18, 18, 20);
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
-        Bounds = new Rectangle(-32000, -32000, 200, 200);
+        POINT initial = new POINT();
+        ClientToScreen(owner, ref initial);
+        Bounds = new Rectangle(initial.X + 40, initial.Y + 80, 720, 420);
         wv = new WebView2();
+        wv.Bounds = ClientRectangle;
+        wv.DefaultBackgroundColor = BackColor;
         Controls.Add(wv);
         tCmd.Interval = 20;
         tCmd.Tick += delegate { PollCmd(); };
@@ -1387,11 +1417,11 @@ public class AzForm : Form
         IntPtr h = this.Handle;
         SetOwner(h, owner);
         wv.CoreWebView2InitializationCompleted += OnInit;
+        Shown += delegate { Log("host shown; initializing WebView2 on UI thread"); PollCmd(); BootWeb(); };
         tCmd.Start();
         tSlow.Start();
         WriteState();
         IntPtr wh = wv.Handle;
-        BootWeb();
     }
 
     async void BootWeb()
@@ -1526,6 +1556,9 @@ public class AzForm : Form
             }
             catch (Exception) { }
             ready = true;
+            fatal = null;
+            Cdp("Emulation.setFocusEmulationEnabled", "{\"enabled\":" + (browserFocused ? "true" : "false") + "}");
+            Log("WebView2 initialized");
             ApplyZoom();
             c.Navigate(startUrl);
         }
@@ -1618,6 +1651,7 @@ public class AzForm : Form
                 if (mode == "float") { regionKey = ""; Relayout(); }
                 break;
             case "inter": inter = a[0] == "1"; UpdateInteractive(); break;
+            case "focus": browserFocused = a[0] == "1"; Cdp("Emulation.setFocusEmulationEnabled", "{\"enabled\":" + (browserFocused ? "true" : "false") + "}"); break;
             case "blur": if (Form.ActiveForm == this) SetForegroundWindow(owner); break;
             case "vol": vol = D(a[0]); PushVol(); volDirty = true; break;
             case "mute": mute = a[0] == "1"; if (c != null) c.IsMuted = mute; break;
@@ -1656,14 +1690,17 @@ public class AzForm : Form
     }
 
     static int I(string s) { return (int)D(s); }
-    static string BtnName(string b) { return b == "l" ? "left" : (b == "r" ? "right" : "middle"); }
-    static int BtnBit(string b) { return b == "l" ? 1 : (b == "r" ? 2 : 4); }
+    static string BtnName(string b) { return b == "l" || b == "left" ? "left" : (b == "r" || b == "right" ? "right" : "middle"); }
+    static int BtnBit(string b) { return b == "l" || b == "left" ? 1 : (b == "r" || b == "right" ? 2 : 4); }
 
     void Cdp(string method, string json)
     {
-        CoreWebView2 c = wv.CoreWebView2;
-        if (c == null) return;
-        try { c.CallDevToolsProtocolMethodAsync(method, json); } catch (Exception) { }
+        inputQueue = Dispatch(inputQueue, method, json);
+    }
+    async Task Dispatch(Task previous, string method, string json)
+    {
+        try { await previous; if (wv.CoreWebView2 != null) await wv.CoreWebView2.CallDevToolsProtocolMethodAsync(method, json); }
+        catch (Exception ex) { Log("CDP " + method + " failed: " + ex.GetType().Name); }
     }
 
     void Mouse(string type, double x, double y, string btn, int clicks, int mods, int dx, int dy)
@@ -1682,13 +1719,21 @@ public class AzForm : Form
         if (name.Length == 1 && char.IsLetter(name[0])) return "Key" + name.ToUpperInvariant();
         return name;
     }
+    static string KeyValue(string name, int mods)
+    {
+        if (name == "Space") return " ";
+        if (name.StartsWith("Digit") && name.Length == 6) return name.Substring(5);
+        if (name.Length == 1 && char.IsLetter(name[0])) return (mods & 8) != 0 ? name.ToUpperInvariant() : name.ToLowerInvariant();
+        return name;
+    }
 
     void DispatchKeyDown(int vk, int mods, int rep, string name, string cmd)
     {
+        if (cmd == "paste") { InsertText(ReadClipboardText()); return; }
         bool enter = name == "Enter";
         string j = "{\"type\":\"" + (enter ? "keyDown" : "rawKeyDown") + "\",\"modifiers\":" + mods
             + ",\"windowsVirtualKeyCode\":" + vk + ",\"nativeVirtualKeyCode\":" + vk
-            + ",\"key\":\"" + name + "\",\"code\":\"" + KeyCode(name) + "\",\"autoRepeat\":" + (rep != 0 ? "true" : "false");
+            + ",\"key\":\"" + JsonText(KeyValue(name, mods)) + "\",\"code\":\"" + JsonText(KeyCode(name)) + "\",\"autoRepeat\":" + (rep != 0 ? "true" : "false");
         if (enter) j += ",\"text\":\"\\r\",\"unmodifiedText\":\"\\r\"";
         if (cmd != "-") j += ",\"commands\":[\"" + cmd + "\"]";
         Cdp("Input.dispatchKeyEvent", j + "}");
@@ -1697,15 +1742,30 @@ public class AzForm : Form
     void DispatchKeyUp(int vk, int mods, string name)
     {
         string j = "{\"type\":\"keyUp\",\"modifiers\":" + mods + ",\"windowsVirtualKeyCode\":" + vk + ",\"nativeVirtualKeyCode\":" + vk;
-        if (name != "-") j += ",\"key\":\"" + name + "\",\"code\":\"" + KeyCode(name) + "\"";
+        if (name != "-") j += ",\"key\":\"" + JsonText(KeyValue(name, mods)) + "\",\"code\":\"" + JsonText(KeyCode(name)) + "\"";
         Cdp("Input.dispatchKeyEvent", j + "}");
     }
 
     void KeyChar(int cp, int vk, int mods)
     {
-        string t = "\\u" + (cp & 0xFFFF).ToString("x4");
-        Cdp("Input.dispatchKeyEvent", "{\"type\":\"keyDown\",\"modifiers\":" + mods + ",\"windowsVirtualKeyCode\":" + vk
-            + ",\"nativeVirtualKeyCode\":" + vk + ",\"key\":\"" + t + "\",\"text\":\"" + t + "\",\"unmodifiedText\":\"" + t + "\"}");
+        if (cp >= 0xD800 && cp <= 0xDBFF) { pendingSurrogate = cp; return; }
+        if (cp >= 0xDC00 && cp <= 0xDFFF) {
+            if (pendingSurrogate != 0) InsertText(new string(new char[]{(char)pendingSurrogate, (char)cp}));
+            pendingSurrogate = 0; return;
+        }
+        pendingSurrogate = 0;
+        if (cp < 32 || cp == 127 || cp > 0x10FFFF || ((mods & 2) != 0 && (mods & 1) == 0)) return;
+        InsertText(char.ConvertFromUtf32(cp));
+    }
+    static string JsonText(string value)
+    {
+        StringBuilder text = new StringBuilder();
+        foreach (char ch in value ?? "") text.Append("\\u").Append(((int)ch).ToString("x4"));
+        return text.ToString();
+    }
+    void InsertText(string value)
+    {
+        if (!string.IsNullOrEmpty(value)) Cdp("Input.insertText", "{\"text\":\"" + JsonText(value) + "\"}");
     }
 
     void SetView(string[] a)
@@ -1714,6 +1774,8 @@ public class AzForm : Form
         if (m == "hide")
         {
             mode = "hide";
+            browserFocused = false;
+            Cdp("Emulation.setFocusEmulationEnabled", "{\"enabled\":false}");
             if (Visible) Hide();
             return;
         }
@@ -1953,12 +2015,15 @@ public class AzForm : Form
             sb.Append("frame ").Append(frameSeen ? 1 : 0).Append('\n');
             if (c != null)
             {
-                sb.Append("url ").Append(Clean(c.Source)).Append('\n');
+                Uri page;
+                sb.Append("url ").Append(Uri.TryCreate(c.Source, UriKind.Absolute, out page) ? page.GetLeftPart(UriPartial.Path) : "").Append('\n');
                 sb.Append("title ").Append(Clean(c.DocumentTitle)).Append('\n');
             }
             sb.Append("vid ").Append(lastProbe).Append('\n');
             sb.Append("pos ").Append(posX).Append(' ').Append(posY).Append(' ').Append(posN).Append('\n');
-            File.WriteAllText(statePath, sb.ToString(), new UTF8Encoding(false));
+            string temp = statePath + ".tmp";
+            File.WriteAllText(temp, sb.ToString(), new UTF8Encoding(false));
+            if (File.Exists(statePath)) File.Replace(temp, statePath, null); else File.Move(temp, statePath);
         }
         catch (Exception) { }
     }
@@ -2003,6 +2068,8 @@ local az = {
   clk = nil,
   web_hit = false,
   kb = false,
+  keys = {},
+  setup_proc = nil,
 }
 local azPid = tonumber(kernel32.GetCurrentProcessId())
 local azBlobs = nil
@@ -2168,6 +2235,8 @@ end
 function azFail(msg)
   azLog('ошибка: ' .. tostring(msg))
   azKillHelper()
+  azCloseProc(az.setup_proc, true)
+  az.setup_proc = nil
   az.status = 'fatal'
   az.err = msg
   az.shown = false
@@ -2177,13 +2246,17 @@ function azStartSetup()
   local blobs = azLoadBlobs()
   if not blobs then return azFail(az.err ~= '' and az.err or 'данные браузера повреждены') end
   kernel32.CreateDirectoryA(AZ_DIR, nil)
+  azCloseProc(az.old_proc, true)
+  az.old_proc = nil
   az.status = 'setup'
   az.err = ''
   az.setup_at = monotime()
   azWrite(AZ_DIR .. '\\setup.ps1', blobs.setup)
   os.remove(AZ_DIR .. '\\setup_status.txt')
   local cmd = string.format('"%s" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%s\\setup.ps1" "%s"', azPsPath(), AZ_DIR, AZ_DIR)
-  if not azSpawn(cmd) then azFail('не удалось запустить PowerShell') end
+  local pid
+  pid, az.setup_proc = azSpawn(cmd, true)
+  if not pid then azFail('не удалось запустить PowerShell') end
 end
 
 function azStartHelper()
@@ -2192,6 +2265,8 @@ function azStartHelper()
   azLog('browser start: resolving game window without GTA memory reads')
   local hwnd = azGameHwnd()
   if not hwnd then return azFail('не найдено окно игры') end
+  local unicodeOk, unicode = pcall(function() return user32.IsWindowUnicode(hwnd) ~= 0 end)
+  az.unicode = unicodeOk and unicode or false
   kernel32.CreateDirectoryA(AZ_DIR, nil)
   azKillHelper()
   azCleanupOld()
@@ -2199,12 +2274,12 @@ function azStartHelper()
   az.gm = true
   az.loaded, az.frame, az.shown, az.wait = false, false, false, 0
   az.ready_nav = false
-  az.sid = tostring(os.time() % 100000) .. tostring(math.random(100, 999))
+  az.sid = tostring(os.time()) .. '_' .. tostring(math.floor(monotime() * 1000)) .. '_' .. tostring(math.random(100, 999))
   az.cmd = AZ_DIR .. '\\cmd_' .. az.sid .. '.txt'
   az.state = AZ_DIR .. '\\state_' .. az.sid .. '.txt'
   az.sent, az.tick, az.title = {}, nil, ''
-  azWrite(az.cmd, '')
-  azLog('запуск WebView2: полноэкранный')
+  azWrite(az.cmd, az.want_url ~= '' and ('start ' .. az.want_url .. '\n') or '')
+  azLog('запуск WebView2: отдельный процесс, окно поверх игры')
   azWrite(AZ_DIR .. '\\helper.ps1', blobs.helper_ps)
   azWrite(AZ_DIR .. '\\helper.cs', blobs.helper_cs)
   local cmd = string.format('"%s" -NoProfile -NonInteractive -ExecutionPolicy Bypass -STA -File "%s\\helper.ps1" "%s" %.0f %d %s %d',
@@ -2219,7 +2294,7 @@ end
 
 function azEnsure()
   if az.status ~= 'idle' or monotime() < az.hold then return end
-  if azFilesOk() then azStartHelper() else azStartSetup() end
+  if azFilesOk() and not az.force_setup then azStartHelper() else azStartSetup() end
 end
 
 function azRestart()
@@ -2246,6 +2321,9 @@ function azPollState()
   if az.status == 'setup' then
     local s = azRead(AZ_DIR .. '\\setup_status.txt')
     if s and s:find('^ok') then
+      azCloseProc(az.setup_proc, false)
+      az.setup_proc = nil
+      az.force_setup = false
       if azFilesOk() then azStartHelper() else azFail('компоненты не найдены после загрузки') end
     elseif s and s:find('^error') then
       azFail('загрузка компонентов: ' .. s:gsub('^error%s*', ''))
@@ -2262,6 +2340,9 @@ function azPollState()
   end
   local st = azParseState(s)
   if st.fatal then return azFail(st.fatal) end
+  if az.status == 'starting' and monotime() - az.started_at > 60 then
+    return azFail('WebView2 не завершил запуск. Проверьте Runtime и helper.log')
+  end
   if st.recover then
     azLog('recover: ' .. tostring(st.recover))
     azKillHelper()
@@ -2299,8 +2380,65 @@ function azKeyMods()
   return m
 end
 
+function azKeyName(vk)
+  local names = { [8]='Backspace', [9]='Tab', [13]='Enter', [16]='Shift', [17]='Control', [18]='Alt', [27]='Escape', [32]='Space', [33]='PageUp', [34]='PageDown', [35]='End', [36]='Home', [37]='ArrowLeft', [38]='ArrowUp', [39]='ArrowRight', [40]='ArrowDown', [45]='Insert', [46]='Delete' }
+  if names[vk] then return names[vk] end
+  if vk >= 65 and vk <= 90 then return string.char(vk) end
+  if vk >= 48 and vk <= 57 then return 'Digit' .. tostring(vk - 48) end
+  if vk >= 112 and vk <= 135 then return 'F' .. tostring(vk - 111) end
+  return '-'
+end
+
+function azReleaseKeyboard()
+  for vk, name in pairs(az.keys) do azSend(string.format('ku %d 0 %s', vk, name)) end
+  az.keys = {}
+  az.kb = false
+  azSend('focus 0')
+end
+
+function azKeyboardActive()
+  if not cefOpen or not mouseHold or az.status ~= 'ready' or not az.kb then return false end
+  local io = imgui and imgui.GetIO and imgui.GetIO()
+  return not (io and io.WantTextInput)
+end
+
+function azRelayKeyboard(msg, wparam, lparam)
+  if not azKeyboardActive() then return false end
+  local vk = tonumber(wparam) or 0
+  local mods = azKeyMods()
+  if msg == 0x0102 or msg == 0x0106 or msg == 0x0109 then
+    if msg == 0x0109 and vk == 0xFFFF then return true end
+    if vk >= 32 and vk ~= 127 then
+      if az.unicode == false and vk >= 128 and vk <= 255 then
+        local text = string.char(vk)
+        local wideChar = ffi.new('unsigned short[2]')
+        if kernel32.MultiByteToWideChar(0, 0, text, 1, wideChar, 2) > 0 then vk = tonumber(wideChar[0]) end
+      end
+      azSend(string.format('kc %d 0 %d', vk, mods))
+    end
+    return true
+  end
+  if msg ~= 0x100 and msg ~= 0x104 and msg ~= 0x101 and msg ~= 0x105 then return false end
+  -- Alt remains the switch between the browser and game controls.
+  if vk == 18 or vk == 164 or vk == 165 then return false end
+  local name = azKeyName(vk)
+  if msg == 0x101 or msg == 0x105 then
+    az.keys[vk] = nil
+    azSend(string.format('ku %d %d %s', vk, mods, name))
+  else
+    local command = '-'
+    if mods % 4 >= 2 then
+      command = ({[65]='selectAll', [67]='copy', [86]='paste', [88]='cut', [90]='undo', [89]='redo'})[vk] or '-'
+    end
+    local repeatKey = math.floor((tonumber(lparam) or 0) / 1073741824) % 2
+    az.keys[vk] = name
+    azSend(string.format('kd %d %d %d %s %s', vk, mods, repeatKey, name, command))
+  end
+  return true
+end
+
 function azFeedWeb(px, py, sw, sh, hov)
-  if not az.gm or not mouseHold or sw < 1 or sh < 1 then return end
+  if not az.gm or not mouseHold or az.status ~= 'ready' or sw < 1 or sh < 1 then return end
   local lib = imgui
   if not lib then return end
   local mp = lib.GetMousePos()
@@ -2315,6 +2453,7 @@ function azFeedWeb(px, py, sw, sh, hov)
     if hov and lib.IsMouseClicked(b) then
       az.cap[b] = true
       az.kb = true
+      azSend('focus 1')
       az.web_hit = true
       local t, c = monotime(), az.clk
       if c and c.b == b and t - c.t < 0.4 and math.abs(bx - c.x) < 6 and math.abs(by - c.y) < 6 then
@@ -2345,6 +2484,7 @@ function azFeedWeb(px, py, sw, sh, hov)
     az.mx, az.my = -1, -1
   end
   az.was_hov = hov or held
+  if not hov and not held and lib.IsMouseClicked(0) then azReleaseKeyboard() end
 end
 
 function azSyncView()
@@ -2353,7 +2493,6 @@ function azSyncView()
   azSendK('lock', 'lock 0')
   azSendK('vol', 'vol 60')
   azSendK('mute', 'mute 0')
-  if az.status ~= 'ready' then return end
   if not cefOpen then
     azSendK('view', 'view hide')
     azSendK('inter', 'inter 0')
@@ -2462,6 +2601,7 @@ function openReferenzCef(url)
     chat(az.err ~= '' and az.err or 'данные браузера повреждены')
     return
   end
+  az.want_url = tostring(url or '')
   local spawn = not cefOpen
   if spawn then
     local bw, bh = savedBrowserSize()
@@ -2497,6 +2637,7 @@ end
 
 function closeReferenzCef()
   if not cefOpen then return end
+  azReleaseKeyboard()
   barMouse = false
   cefOpen = false
   barDragX, barDragY = nil, nil
@@ -2515,6 +2656,8 @@ function closeReferenzCef()
 end
 
 function killBrowseHelper()
+  azCloseProc(az.setup_proc, true)
+  az.setup_proc = nil
   if az.cmd then azSend('quit') end
   azKillHelper()
   if az.old_proc ~= nil then azCloseProc(az.old_proc, true) end
@@ -3608,6 +3751,8 @@ function drawReferenzHub()
       if lib.Begin('##azstat', nil, 1 + 2 + 4 + 32 + 64) then
         if az.status == 'fatal' then
           lib.TextColored(v4(lib, PAL.err), 'Браузер: ' .. tostring(az.err))
+          if lib.Button('Перезапустить браузер') then azRestart() end
+          if lib.Button('Компоненты заново') then az.force_setup = true; azRestart() end
         elseif az.status == 'setup' then
           lib.TextDisabled('Скачиваю WebView2…')
         else
@@ -3781,6 +3926,7 @@ end
 
 function setUiMouse(on)
   mouseHold = on and true or false
+  if not mouseHold then azReleaseKeyboard() end
   if cefOpen then
     barMouse = mouseHold
     az.sent.inter = nil
@@ -3818,7 +3964,7 @@ if ui.ready == 'mimgui' then
     local want = on and mouseHold
     if player then
       player.HideCursor = not want
-      player.LockPlayer = false
+      player.LockPlayer = cefOpen and mouseHold and az.kb
     end
     imgui.DisableInput = false
     pcall(bakePendingTex)
@@ -4304,6 +4450,12 @@ function onD3DPresent()
 end
 
 function onWindowMessage(msg, wparam, lparam)
+  if msg == 0x0008 then azReleaseKeyboard() end
+  local f8Key = tonumber(wparam) == VK_F8 and (msg == 0x100 or msg == 0x101 or msg == 0x104 or msg == 0x105)
+  if not f8Key and azRelayKeyboard(msg, wparam, lparam) then
+    if consumeWindowMessage then consumeWindowMessage(true, false) end
+    return
+  end
   if tonumber(wparam) ~= VK_F8 or msg ~= WM_KEYDOWN then return end
   if math.floor((tonumber(lparam) or 0) / 1073741824) % 2 == 1 then return end
   if windowOpen() or (ui.hub and ui.hub[0]) or cefOpen then needClose = true; return end
