@@ -5,7 +5,8 @@
 
 script_name('referenz.pics')
 script_author('referenz.pics')
-script_version('2.84')
+script_version('2.85')
+local SCRIPT_VERSION = tostring(thisScript().version or '')
 
 local ffi = require 'ffi'
 local inicfg = require 'inicfg'
@@ -77,6 +78,29 @@ if not mim_ok then imgui = nil end
 if not old_imgui_ok then old_imgui = nil end
 
 local ui = { ready = false, showClassic = false, msg = '' }
+local uiDrawing = false
+local uiActions = {}
+
+function deferUiAction(fn, ...)
+  if not uiDrawing then return false end
+  if #uiActions < 64 then
+    uiActions[#uiActions + 1] = {fn = fn, args = {...}, count = select('#', ...)}
+  end
+  return true
+end
+
+function flushUiActions()
+  if uiDrawing then return end
+  local pending = uiActions
+  uiActions = {}
+  for _, action in ipairs(pending) do
+    local ok, err = pcall(action.fn, unpack(action.args, 1, action.count))
+    if not ok then
+      ui.renderError = tostring(err)
+      print('[referenz.pics] UI action error: ' .. tostring(err))
+    end
+  end
+end
 
 if imgui then
   ui.show = imgui.new.bool(false)
@@ -235,6 +259,7 @@ function b64encode(data)
 end
 
 function chat(text)
+  if deferUiAction(chat, text) then return end
   pcall(function()
     if sampAddChatMessage then
       sampAddChatMessage(ru('[referenz.pics] ' .. tostring(text or '')), 0xFFE4C15A)
@@ -460,6 +485,7 @@ function setBuf(buf, str, cap)
 end
 
 function saveCfg()
+  if deferUiAction(saveCfg) then return end
   pcall(inicfg.save, cfg, 'referenz')
 end
 
@@ -481,6 +507,7 @@ function remoteName()
 end
 
 function syncSettings()
+  if deferUiAction(syncSettings) then return end
   if not loggedIn() then return end
   local host = useImgbb() and 'imgbb' or 'referenz'
   local imgbb = imgbbKey()
@@ -495,6 +522,7 @@ function syncSettings()
 end
 
 function setHost(name)
+  if deferUiAction(setHost, name) then return end
   if name == 'imgbb' then
     cfg.referenz.host = 'imgbb'
   else
@@ -548,6 +576,7 @@ local texLen = ffi.new('int[1]')
 local texBuf = ffi.new('uint8_t[?]', 4 * 1024 * 1024)
 
 function closeWindow()
+  if deferUiAction(closeWindow) then return end
   grabImgbb()
   syncSettings()
   if ui.ready == 'mimgui' then
@@ -622,11 +651,13 @@ function submitAuth(kind, user, pass)
 end
 
 function startAuth(kind)
+  if deferUiAction(startAuth, kind) then return end
   local user, pass = readAuthFields()
   submitAuth(kind, user, pass)
 end
 
 function openLoginWindow()
+  if deferUiAction(openLoginWindow) then return end
   ui.msg = ''
   fillAuthFields()
   if ui.ready == 'mimgui' then
@@ -645,6 +676,7 @@ function openLoginWindow()
 end
 
 function doLogout()
+  if deferUiAction(doLogout) then return end
   if thumbThread then pcall(function() thumbThread.th:cancel(0) end); thumbThread = nil end
   if loginJob then pcall(function() loginJob.th:cancel(0) end) end
   authBusy = false
@@ -927,6 +959,7 @@ function pumpLogo()
 end
 
 function kickLogo()
+  if deferUiAction(kickLogo) then return end
   if logo.kick then return end
   logo.kick = true
   loadLogoTex()
@@ -950,7 +983,7 @@ function drawBrandHeader(lib, width, withVersion)
   end
   if withVersion then
     lib.SameLine()
-    lib.TextDisabled('v' .. tostring(thisScript().version or ''))
+    lib.TextDisabled('v' .. SCRIPT_VERSION)
   end
   return h + 22
 end
@@ -2299,6 +2332,7 @@ function azEnsure()
 end
 
 function azRestart()
+  if deferUiAction(azRestart) then return end
   if az.cmd then azSend('quit') end
   if az.old_proc ~= nil then azCloseProc(az.old_proc, true) end
   az.old_proc, az.old_kill = az.hproc, monotime() + 3
@@ -2399,8 +2433,7 @@ end
 
 function azKeyboardActive()
   if not cefOpen or not mouseHold or az.status ~= 'ready' or not az.kb then return false end
-  local io = imgui and imgui.GetIO and imgui.GetIO()
-  return not (io and io.WantTextInput)
+  return not ui.textInputActive
 end
 
 function azRelayKeyboard(msg, wparam, lparam)
@@ -2597,6 +2630,7 @@ function browseNav(url)
 end
 
 function openReferenzCef(url)
+  if deferUiAction(openReferenzCef, url) then return end
   local blobs = azLoadBlobs()
   if not blobs then
     chat(az.err ~= '' and az.err or 'данные браузера повреждены')
@@ -2955,6 +2989,7 @@ function addShots(body)
 end
 
 function loadHub()
+  if deferUiAction(loadHub) then return end
   if hub.albumBusy or hub.photoBusy then return end
   if useImgbb() then
     hub.shots = readImgbbShots()
@@ -3218,6 +3253,7 @@ function updateShotCopies(id, info)
 end
 
 function setPhotoVis(shot, vis)
+  if deferUiAction(setPhotoVis, shot, vis) then return end
   if not shot or useImgbb() or hub.loading or hub.photoBusy or hub.albumBusy or not validVis(vis) then return end
   hub.photoBusy, hub.photoMsg = true, ''
   hub.photoMsgId = shot.id
@@ -3270,6 +3306,7 @@ function refreshAlbums()
 end
 
 function openAlbum(album)
+  if deferUiAction(openAlbum, album) then return end
   hub.openAlbum = {
     id = album.id,
     title = album.title or '',
@@ -3307,6 +3344,7 @@ function openAlbum(album)
 end
 
 function loadSideAlbum(album)
+  if deferUiAction(loadSideAlbum, album) then return end
   hub.sideAlbum = { id = album.id, title = album.title or '' }
   hub.sideShots = {}
   hub.sideNote = 'Загрузка…'
@@ -3326,6 +3364,7 @@ function loadSideAlbum(album)
 end
 
 function createAlbum()
+  if deferUiAction(createAlbum) then return end
   if hub.loading or hub.photoBusy or hub.albumBusy or not ui.albumTitle then return end
   local title = ffi.string(ui.albumTitle):gsub('^%s+', ''):gsub('%s+$', '')
   local desc = ui.albumDesc and ffi.string(ui.albumDesc) or ''
@@ -3372,6 +3411,7 @@ function createAlbum()
 end
 
 function saveAlbum()
+  if deferUiAction(saveAlbum) then return end
   local album = hub.openAlbum
   if not album or hub.loading or hub.albumBusy or hub.photoBusy or not ui.albumTitle then return end
   local title = ffi.string(ui.albumTitle):gsub('^%s+', ''):gsub('%s+$', '')
@@ -3409,6 +3449,7 @@ function saveAlbum()
 end
 
 function setAlbumVis(vis)
+  if deferUiAction(setAlbumVis, vis) then return end
   local album = hub.openAlbum
   if not album or hub.loading or hub.albumBusy or hub.photoBusy or not validVis(vis) then return end
   hub.albumBusy = true
@@ -3438,6 +3479,7 @@ function setAlbumVis(vis)
 end
 
 function deleteAlbum()
+  if deferUiAction(deleteAlbum) then return end
   local album = hub.openAlbum
   if not album or hub.albumBusy or hub.photoBusy then return end
   if not hub.confirmDel then
@@ -3468,6 +3510,7 @@ function deleteAlbum()
 end
 
 function movePhoto(shotId, albumId)
+  if deferUiAction(movePhoto, shotId, albumId) then return end
   if hub.albumBusy then return end
   hub.albumBusy = true
   lua_thread.create(function()
@@ -3492,6 +3535,7 @@ function movePhoto(shotId, albumId)
 end
 
 function photoToInbox(shotId)
+  if deferUiAction(photoToInbox, shotId) then return end
   if hub.albumBusy then return end
   hub.albumBusy = true
   lua_thread.create(function()
@@ -3585,6 +3629,7 @@ function ensureTex(id)
 end
 
 function openReferenzHub()
+  if deferUiAction(openReferenzHub) then return end
   if ui.ready ~= 'mimgui' or not ui.hub then
     chat('Окно сайта нужно открывать с mimgui')
     return
@@ -3944,7 +3989,7 @@ function drawReferenzHub(lib)
   lib.SameLine(0, 0)
   lib.TextColored(v4(lib, PAL.gold), '.pics')
   lib.SameLine(0, 14)
-  lib.TextDisabled('v' .. tostring(thisScript().version or ''))
+  lib.TextDisabled('v' .. SCRIPT_VERSION)
   lib.SameLine(ww - 160)
   if lib.Button('Обновить', lib.ImVec2(100, 30)) then loadHub() end
   lib.SameLine(0, 8)
@@ -4016,6 +4061,8 @@ end
 -- Balance ImGui scopes after a Lua exception before drawing a readable error.
 -- A plain pcall would leave BeginChild/style stacks open and hide the cause.
 function renderWindowSafely(draw, lib)
+  local previousDrawing = uiDrawing
+  uiDrawing = true
   local scopes = {}
   local opens = {
     Begin='window', BeginChild='child', PushStyleColor='color', PushStyleColorU32='color',
@@ -4046,15 +4093,16 @@ function renderWindowSafely(draw, lib)
     return wrapped
   end})
   local ok, err = pcall(draw, proxy)
-  if ok then return true end
+  if ok then uiDrawing = previousDrawing; return true end
   local unwind = {window='End', child='EndChild', color='PopStyleColor', var='PopStyleVar', id='PopID', width='PopItemWidth', wrap='PopTextWrapPos'}
   for i = #scopes, 1, -1 do
     local close = lib[unwind[scopes[i]]]
     if close then pcall(close) end
   end
   local message = tostring(err)
-  if ui.renderError ~= message then print('[referenz.pics] UI error: ' .. message) end
+  if ui.renderError ~= message then deferUiAction(print, '[referenz.pics] UI error: ' .. message) end
   ui.renderError = message
+  uiDrawing = previousDrawing
   return false, message
 end
 
@@ -4085,7 +4133,7 @@ if ui.ready == 'mimgui' then
   uiFrame = imgui.OnFrame(function()
     pollAltToggle()
     local on = (ui.show and ui.show[0]) or (ui.hub and ui.hub[0])
-    if not on then mouseHold = false end
+    if not on then mouseHold = false; ui.textInputActive = false end
     imgui.DisableInput = false
     return on
   end, function(player)
@@ -4101,7 +4149,8 @@ if ui.ready == 'mimgui' then
       if ui.show and ui.show[0] then renderWindowSafely(drawLoginWindow, imgui) end
       if not ui.renderError and ui.hub and ui.hub[0] then renderWindowSafely(drawReferenzHub, imgui) end
     end
-    if ui.renderError then drawRenderError(imgui) end
+    if ui.renderError then renderWindowSafely(drawRenderError, imgui) end
+    ui.textInputActive = imgui.GetIO().WantTextInput and true or false
   end)
 end
 
@@ -4702,6 +4751,7 @@ function updateWriteFile(latest, body)
 end
 
 function checkUpdate(manual)
+  if deferUiAction(checkUpdate, manual) then return end
   if updateBusy then if manual then chat('Обновление уже идёт') end; return end
   if pendingUpdateVersion then if manual then chat('Обновление уже записано. Нажмите Ctrl+R.') end; return end
   updateBusy = true
@@ -4761,6 +4811,7 @@ end
 function onScriptTerminate(script)
   if script ~= thisScript() then return end
   cefOpen = false
+  uiActions = {}
   if loginJob then pcall(function() loginJob.th:cancel(0) end) end
   if thumbThread then pcall(function() thumbThread.th:cancel(0) end) end
   if activeUpload then pcall(function() activeUpload:cancel(0) end) end
@@ -4831,6 +4882,7 @@ function main()
   startAutoUpdate()
   while true do
     wait(0)
+    flushUiActions()
     if cefOpen or az.status == 'setup' or az.status == 'starting' or az.status == 'ready' or az.pending then
       pumpBrowse()
     end
