@@ -5,7 +5,7 @@
 
 script_name('referenz.pics')
 script_author('referenz.pics')
-script_version('2.82')
+script_version('2.83')
 
 local ffi = require 'ffi'
 local inicfg = require 'inicfg'
@@ -662,6 +662,7 @@ function doLogout()
   texFlag[0] = 0
   hub.pick, hub.openAlbum, hub.sideAlbum = nil, nil, nil
   hub.loading, hub.albumBusy = false, false
+  hub.photoBusy, hub.photoMsg, hub.newAlbumVis = false, '', 'private'
   dropHub = true
   hub.openLogin = true
   chat('Вы вышли')
@@ -677,9 +678,9 @@ local PAL = {
   text = { 0.957, 0.937, 0.894, 1 },
   muted = { 0.608, 0.576, 0.525, 1 },
   bg = { 0.047, 0.047, 0.055, 0.97 },
-  frame = { 0.070, 0.070, 0.082, 1 },
+  frame = { 0.082, 0.082, 0.094, 1 },
   hover = { 0.141, 0.129, 0.094, 1 },
-  border = { 0.894, 0.757, 0.353, 0.28 },
+  border = { 1, 1, 1, 0.08 },
   btn = { 0.894, 0.757, 0.353, 1 },
   btnH = { 0.957, 0.851, 0.541, 1 },
   btnA = { 0.72, 0.58, 0.20, 1 },
@@ -727,19 +728,25 @@ function pushHardStyle(lib)
   col('ButtonHovered', PAL.hover)
   col('ButtonActive', PAL.btnA)
   col('Header', PAL.ghost)
+  col('HeaderHovered', PAL.hover)
+  col('HeaderActive', PAL.hover)
+  col('TextSelectedBg', { 0.894, 0.757, 0.353, 0.25 })
   col('Separator', PAL.border)
   col('CheckMark', PAL.gold)
   col('SliderGrab', PAL.gold)
-  col('ScrollbarGrab', PAL.gold)
-  var('WindowRounding', 12)
-  var('FrameRounding', 8)
-  var('ChildRounding', 8)
+  col('ScrollbarBg', PAL.bg)
+  col('ScrollbarGrab', { 0.24, 0.23, 0.21, 1 })
+  col('ScrollbarGrabHovered', PAL.muted)
+  var('WindowRounding', 16)
+  var('FrameRounding', 10)
+  var('ChildRounding', 12)
   var('GrabRounding', 8)
   var('WindowBorderSize', 1)
   var('FrameBorderSize', 1)
   var('WindowPadding', 0, 0)
   var('FramePadding', 12, 8)
   var('ItemSpacing', 10, 8)
+  var('ScrollbarSize', 10)
   return nCol, nVar
 end
 
@@ -931,14 +938,6 @@ function drawBrandHeader(lib, width, withVersion)
   kickLogo()
   width = width or 120
   local h = 0
-  if logo.tex and lib.Image then
-    local logoW = math.min(108, width)
-    local logoH = math.floor(logoW * 9 / 16)
-    if logoH < 48 then logoH = 48 end
-    lib.Image(logo.tex, lib.ImVec2(logoW, logoH))
-    h = logoH + 6
-    if lib.Dummy then lib.Dummy(lib.ImVec2(0, 4)) end
-  end
   if lib.TextColored then
     lib.TextColored(v4(lib, PAL.text), 'referenz')
     lib.SameLine(0, 0)
@@ -1000,23 +999,19 @@ function drawLoginWindow()
     end)
 
     if lib.SetCursorPos then lib.SetCursorPos(lib.ImVec2(WIN_W - 50, 12)) end
-    if lib.PushStyleColor and lib.Col then
-      pcall(lib.PushStyleColor, lib.Col.Button, lib.ImVec4(0.80, 0.22, 0.32, 0.45))
-      pcall(lib.PushStyleColor, lib.Col.ButtonHovered, lib.ImVec4(0.90, 0.25, 0.35, 0.75))
-    end
     if lib.Button('X', lib.ImVec2(28, 28)) then closeWindow() end
-    pcall(lib.PopStyleColor, 2)
 
     if lib.SetCursorPos then lib.SetCursorPos(lib.ImVec2(22, 16)) end
     local brandH = drawBrandHeader(lib, WIN_W - 56, true)
 
     if lib.SetCursorPos then lib.SetCursorPos(lib.ImVec2(22, 16 + brandH)) end
     if lib.BeginChild then
-      lib.BeginChild('##body', lib.ImVec2(WIN_W - 36, WIN_H - 28 - brandH), false)
+      lib.BeginChild('##body', lib.ImVec2(WIN_W - 44, WIN_H - 38 - brandH), false)
     end
 
-    lib.TextDisabled('куда грузить F8')
-    drawHostSwitch(lib, 168, 28)
+    lib.Text(loggedIn() and 'Настройки аккаунта' or 'Добро пожаловать')
+    lib.TextDisabled('Куда сохранять снимки по F8')
+    drawHostSwitch(lib, 173, 32)
     if useImgbb() then
       if lib.Dummy then lib.Dummy(lib.ImVec2(0, 6)) end
       lib.TextDisabled('API-ключ с api.imgbb.com')
@@ -1059,7 +1054,7 @@ function drawLoginWindow()
       if useImgbb() then
         lib.TextDisabled('аккаунт сайта не обязателен')
       else
-        lib.TextDisabled('логин и пароль с сайта')
+      lib.TextDisabled('Войдите в аккаунт referenz.pics')
       end
       if lib.Dummy then lib.Dummy(lib.ImVec2(0, 8)) end
       if lib.PushItemWidth then lib.PushItemWidth(-1) end
@@ -1135,6 +1130,9 @@ hub = {
   albumShots = {},
   albumMsg = '',
   albumBusy = false,
+  photoBusy = false,
+  photoMsg = '',
+  newAlbumVis = 'private',
   moveOpen = false,
   confirmDel = false,
   side = 'shots',
@@ -2699,7 +2697,12 @@ function parseShots(body)
   if type(rows) ~= 'table' then return list end
   for _, row in ipairs(rows) do
     if type(row) == 'table' and type(row.id) == 'string' and row.id:match('^[%w_-]+$') and type(row.url) == 'string' then
-      list[#list + 1] = { id = row.id, url = absSite(row.url), review = row.review == true, kind = row.kind }
+      list[#list + 1] = {
+        id = row.id, url = absSite(row.url), review = row.review == true, kind = row.kind,
+        vis = row.visibility or 'private', status = row.status or '',
+        albumId = type(row.albumId) == 'string' and row.albumId or nil,
+        name = row.originalName or '', canPublic = row.canPublic == true,
+      }
       if #list >= 24 then break end
     end
   end
@@ -2949,6 +2952,7 @@ function addShots(body)
 end
 
 function loadHub()
+  if hub.albumBusy or hub.photoBusy then return end
   if useImgbb() then
     hub.shots = readImgbbShots()
     hub.albums = {}
@@ -3156,8 +3160,93 @@ end
 
 function visName(vis)
   if vis == 'link' then return 'По ссылке' end
-  if vis == 'public' then return 'Лента' end
+  if vis == 'public' then return 'В ленте' end
   return 'Только я'
+end
+
+function validVis(vis)
+  return vis == 'private' or vis == 'link' or vis == 'public'
+end
+
+function availableWidth(lib)
+  return math.max(1, lib.GetContentRegionAvail().x)
+end
+
+function beginCard(lib, id, size)
+  lib.PushStyleVar(lib.StyleVar.WindowPadding, lib.ImVec2(10, 10))
+  lib.BeginChild(id, size, true)
+  lib.PopStyleVar()
+end
+
+function wrappedText(lib, text, muted)
+  if muted then lib.PushStyleColor(lib.Col.Text, v4(lib, PAL.muted)) end
+  lib.TextWrapped('%s', tostring(text or ''))
+  if muted then lib.PopStyleColor() end
+end
+
+function drawVisibility(lib, id, value, busy, onChange)
+  lib.TextDisabled(busy and 'Сохраняю доступ…' or 'Кто видит')
+  local width = availableWidth(lib)
+  local stacked = width < 285
+  local buttonW = stacked and width or (width - 16) / 3
+  for i, vis in ipairs({'private', 'link', 'public'}) do
+    if i > 1 and not stacked then lib.SameLine(0, 8) end
+    local label = visName(vis) .. '##' .. id .. vis
+    local pressed
+    if vis == value then pressed = goldBtn(lib, label, buttonW, 32)
+    else pressed = lib.Button(label, lib.ImVec2(buttonW, 32)) end
+    if pressed and not busy and vis ~= value then onChange(vis) end
+  end
+  local hint = value == 'public' and 'Публикация в ленте — по правилам сайта.'
+    or (value == 'link' and 'Откроет тот, кому вы отправите ссылку.' or 'Доступен только вашему аккаунту.')
+  wrappedText(lib, hint, true)
+end
+
+function updateShotCopies(id, info)
+  for _, list in ipairs({hub.shots, hub.albumShots, hub.sideShots}) do
+    for _, shot in ipairs(list) do
+      if shot.id == id then
+        if validVis(info.visibility) then shot.vis = info.visibility end
+        if info.status then shot.status = info.status end
+        if info.review ~= nil then shot.review = info.review == true end
+      end
+    end
+  end
+end
+
+function setPhotoVis(shot, vis)
+  if not shot or useImgbb() or hub.loading or hub.photoBusy or hub.albumBusy or not validVis(vis) then return end
+  hub.photoBusy, hub.photoMsg = true, ''
+  hub.photoMsgId = shot.id
+  local gen, token = hub.loginGen or 0, cfg.referenz.token
+  lua_thread.create(function()
+    wait(0)
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
+    local body = apiPost('/api/photos/' .. shot.id .. '/visibility', '{"visibility":"' .. vis .. '"}')
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
+    hub.photoBusy = false
+    local err = readErr(body)
+    if err then hub.photoMsg = err; chat(err); return end
+    local info = parseJson(body) or {}
+    local photo = type(info.photo) == 'table' and info.photo or {}
+    local actual = photo.visibility or info.visibility
+    if not validVis(actual) then hub.photoMsg = 'Обновите список, чтобы проверить доступ'; return end
+    photo.visibility = actual
+    updateShotCopies(shot.id, photo)
+    shot.vis = actual
+    hub.photoMsg = info.note and info.note ~= '' and info.note or ('Доступ: ' .. visName(actual))
+    chat(hub.photoMsg)
+  end)
+end
+
+function applyAlbumVis(album, vis)
+  album.vis = vis
+  for _, item in ipairs(hub.albums) do if item.id == album.id then item.vis = vis end end
+  for _, list in ipairs({hub.shots, hub.albumShots, hub.sideShots}) do
+    for _, shot in ipairs(list) do
+      if shot.albumId == album.id and shot.status == 'public' then shot.vis = vis end
+    end
+  end
 end
 
 function shotsFrom(body, cap)
@@ -3200,13 +3289,14 @@ function openAlbum(album)
       hub.albumMsg = err
       return
     end
-    local info = parseJson(body) or {}
+    local data = parseJson(body) or {}
+    local info = type(data.album) == 'table' and data.album or data
     local vis, title, desc = info.visibility, info.title, info.description
     if vis then hub.openAlbum.vis = vis end
     if title and title ~= '' then hub.openAlbum.title = title end
     hub.openAlbum.desc = desc or ''
     hub.albumShots = shotsFrom(body, 24)
-    hub.openAlbum.count = tostring(#hub.albumShots)
+    hub.openAlbum.count = tostring(info.count or #hub.albumShots)
     hub.pick = hub.albumShots[1] and hub.albumShots[1].id or nil
     if ui.albumTitle then setBuf(ui.albumTitle, hub.openAlbum.title, 81) end
     if ui.albumDesc then setBuf(ui.albumDesc, hub.openAlbum.desc, 281) end
@@ -3233,7 +3323,7 @@ function loadSideAlbum(album)
 end
 
 function createAlbum()
-  if hub.albumBusy or not ui.albumTitle then return end
+  if hub.loading or hub.photoBusy or hub.albumBusy or not ui.albumTitle then return end
   local title = ffi.string(ui.albumTitle):gsub('^%s+', ''):gsub('%s+$', '')
   local desc = ui.albumDesc and ffi.string(ui.albumDesc) or ''
   desc = desc:gsub('^%s+', ''):gsub('%s+$', '')
@@ -3243,30 +3333,44 @@ function createAlbum()
   end
   hub.albumBusy = true
   hub.albumMsg = ''
+  local vis = validVis(hub.newAlbumVis) and hub.newAlbumVis or 'private'
+  local gen, token = hub.loginGen or 0, cfg.referenz.token
   lua_thread.create(function()
     wait(0)
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
     local body = apiPost('/api/albums', '{"title":"' .. jsonEscape(title) .. '","description":"' .. jsonEscape(desc) .. '"}')
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
     local err = readErr(body)
-    hub.albumBusy = false
     if err then
+      hub.albumBusy = false
       hub.albumMsg = err
       return
     end
     local info = parseJson(body) or {}
     local id = type(info.id) == 'string' and info.id or nil
+    local accessError
+    if id and vis ~= 'private' then
+      local changed = apiPost('/api/albums/' .. id .. '/update', '{"visibility":"' .. vis .. '"}')
+      if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
+      accessError = readErr(changed)
+      if not accessError then info = parseJson(changed) or info end
+    end
+    hub.albumBusy = false
+    hub.newAlbumVis = 'private'
     if ui.albumTitle then setBuf(ui.albumTitle, '', 81) end
     if ui.albumDesc then setBuf(ui.albumDesc, '', 281) end
     chat('Альбом создан')
     refreshAlbums()
     if id then
-      openAlbum({ id = id, title = title, count = '0', vis = 'private', desc = desc })
+      openAlbum({ id = id, title = title, count = '0', vis = info.visibility or 'private', desc = desc })
     end
+    if accessError then hub.albumMsg = 'Альбом создан. Доступ не изменён: ' .. accessError end
   end)
 end
 
 function saveAlbum()
   local album = hub.openAlbum
-  if not album or hub.albumBusy or not ui.albumTitle then return end
+  if not album or hub.loading or hub.albumBusy or hub.photoBusy or not ui.albumTitle then return end
   local title = ffi.string(ui.albumTitle):gsub('^%s+', ''):gsub('%s+$', '')
   local desc = ui.albumDesc and ffi.string(ui.albumDesc) or ''
   desc = desc:gsub('^%s+', ''):gsub('%s+$', '')
@@ -3276,12 +3380,15 @@ function saveAlbum()
   end
   local vis = album.vis or 'private'
   hub.albumBusy = true
+  local gen, token = hub.loginGen or 0, cfg.referenz.token
   lua_thread.create(function()
     wait(0)
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
     local body = apiPost(
       '/api/albums/' .. album.id .. '/update',
       '{"title":"' .. jsonEscape(title) .. '","description":"' .. jsonEscape(desc) .. '","visibility":"' .. vis .. '"}'
     )
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
     hub.albumBusy = false
     local err = readErr(body)
     if err then
@@ -3290,6 +3397,8 @@ function saveAlbum()
     end
     album.title = title
     album.desc = desc
+    local info = parseJson(body) or {}
+    if validVis(info.visibility) then applyAlbumVis(album, info.visibility) end
     hub.albumMsg = 'Сохранено'
     chat('Альбом сохранён')
     refreshAlbums()
@@ -3298,14 +3407,18 @@ end
 
 function setAlbumVis(vis)
   local album = hub.openAlbum
-  if not album or hub.albumBusy then return end
+  if not album or hub.loading or hub.albumBusy or hub.photoBusy or not validVis(vis) then return end
   hub.albumBusy = true
+  hub.albumMsg = ''
+  local gen, token = hub.loginGen or 0, cfg.referenz.token
   lua_thread.create(function()
     wait(0)
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
     local body = apiPost(
       '/api/albums/' .. album.id .. '/update',
-      '{"title":"' .. jsonEscape(album.title or '') .. '","description":"' .. jsonEscape(album.desc or '') .. '","visibility":"' .. vis .. '"}'
+      '{"visibility":"' .. vis .. '"}'
     )
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
     hub.albumBusy = false
     local err = readErr(body)
     if err then
@@ -3313,16 +3426,17 @@ function setAlbumVis(vis)
       chat(err)
       return
     end
-    album.vis = vis
-    hub.albumMsg = visName(vis)
-    chat('Кто видит: ' .. visName(vis))
-    refreshAlbums()
+    local info = parseJson(body) or {}
+    if not validVis(info.visibility) then hub.albumMsg = 'Обновите список, чтобы проверить доступ'; return end
+    applyAlbumVis(album, info.visibility)
+    hub.albumMsg = 'Доступ к альбому: ' .. visName(info.visibility)
+    chat(hub.albumMsg)
   end)
 end
 
 function deleteAlbum()
   local album = hub.openAlbum
-  if not album or hub.albumBusy then return end
+  if not album or hub.albumBusy or hub.photoBusy then return end
   if not hub.confirmDel then
     hub.confirmDel = true
     hub.albumMsg = 'Нажмите ещё раз, альбом удалится'
@@ -3401,72 +3515,62 @@ end
 local ensureTex
 function drawShotPane(lib, list, kind)
   if hub.pick then ensureTex(hub.pick) end
-  lib.BeginChild('##shotlist', lib.ImVec2(188, -1), true)
-  if #list == 0 then
-    lib.TextDisabled(kind == 'album' and 'В альбоме пусто' or 'Пока пусто')
-  end
+  local total = availableWidth(lib)
+  local rail = total < 480 and 108 or 148
+  beginCard(lib, '##shotlist', lib.ImVec2(rail, -1))
+  if #list == 0 then wrappedText(lib, kind == 'album' and 'В альбоме пока нет снимков' or 'Ваши снимки появятся здесь после F8', true) end
   for _, item in ipairs(list) do
-    if lib.PushIDStr then lib.PushIDStr(item.id) end
+    lib.PushIDStr(item.id)
     local tex = ensureTex(item.id)
     local picked = item.id == hub.pick
-    if tex and lib.ImageButton(tex, lib.ImVec2(160, 90)) then
-      hub.pick = item.id
-      hub.moveOpen = false
-    elseif lib.Button(item.id:sub(1, 8), lib.ImVec2(160, 28)) then
-      hub.pick = item.id
-      hub.moveOpen = false
+    local thumbW = math.max(48, availableWidth(lib) - 8)
+    local clicked = false
+    if tex then
+      lib.PushStyleVar(lib.StyleVar.FramePadding, lib.ImVec2(2, 2))
+      clicked = lib.ImageButton(tex, lib.ImVec2(thumbW, thumbW * 9 / 16))
+      lib.PopStyleVar()
     end
-    if picked then lib.TextDisabled('этот кадр') end
-    if item.review and lib.TextColored then
-      lib.TextColored(v4(lib, PAL.gold), 'на проверке')
-    end
-    if lib.PopID then lib.PopID() end
+    local label = (picked and 'Выбран' or item.id:sub(1, 8)) .. '##pick'
+    if lib.Button(label, lib.ImVec2(-1, 26)) then clicked = true end
+    if clicked then hub.pick = item.id; hub.moveOpen = false; hub.photoMsg = '' end
+    if not useImgbb() then lib.TextDisabled(item.review and 'На проверке' or visName(item.vis)) end
+    lib.Dummy(lib.ImVec2(0, 4))
+    lib.PopID()
   end
   lib.EndChild()
-  lib.SameLine(0, 8)
+  lib.SameLine(0, 14)
   lib.BeginChild('##shotview', lib.ImVec2(0, -1), false)
-  local shot = nil
-  for _, item in ipairs(list) do
-    if item.id == hub.pick then shot = item break end
-  end
+  local shot
+  for _, item in ipairs(list) do if item.id == hub.pick then shot = item; break end end
   if not shot then
-    lib.TextDisabled('Выберите снимок слева')
+    wrappedText(lib, 'Выберите снимок слева', true)
   else
+    local width = availableWidth(lib)
+    local previewW = math.min(width, 480, math.max(160, lib.GetContentRegionAvail().y * 0.46) * 16 / 9)
     local tex = hub.tex[shot.id]
-    if tex then
-      lib.Image(tex, lib.ImVec2(420, 250))
-    elseif shot.miss then
-      lib.TextDisabled('Кадр не открылся, ссылку всё равно можно скопировать')
-    else
-      lib.TextDisabled('Кадр загружается…')
+    if tex then lib.Image(tex, lib.ImVec2(previewW, previewW * 9 / 16))
+    else wrappedText(lib, shot.miss and 'Не удалось загрузить превью. Ссылка доступна ниже.' or 'Загружаю превью…', true) end
+    lib.TextDisabled('Снимок ' .. shot.id:sub(1, 12))
+    if not useImgbb() then
+      drawVisibility(lib, 'photo' .. shot.id, shot.vis, hub.photoBusy or hub.albumBusy, function(vis) setPhotoVis(shot, vis) end)
+      if shot.review then wrappedText(lib, 'На проверке. Публикация появится после решения.', true) end
+      if hub.photoMsg ~= '' and hub.photoMsgId == shot.id then wrappedText(lib, hub.photoMsg, true) end
     end
-    lib.TextDisabled(shot.id)
-    if shot.review and lib.TextColored then
-      lib.TextColored(v4(lib, PAL.gold), 'На проверке. В ленту попадёт после решения.')
-    end
-    if goldBtn(lib, 'Копировать ссылку', 220, 32) then
+    if goldBtn(lib, 'Копировать ссылку', -1, 34) then
       hubClip(shot.link or (SITE .. '/p/' .. shot.id))
       chat('Ссылка на кадр скопирована')
     end
-    if kind == 'inbox' and not useImgbb() then
-      lib.SameLine()
-      if lib.Button('В альбом', lib.ImVec2(140, 32)) then
-        hub.moveOpen = not hub.moveOpen
-      end
-      if hub.moveOpen then
-        if #hub.albums == 0 then
-          lib.TextDisabled('Сначала создайте альбом на вкладке Альбомы')
-        end
-        for _, album in ipairs(hub.albums) do
-          if lib.Button(album.title, lib.ImVec2(-1, 28)) then
-            movePhoto(shot.id, album.id)
+    if not useImgbb() then
+      if kind == 'album' then
+        if lib.Button('Убрать из альбома', lib.ImVec2(-1, 30)) and not hub.photoBusy then photoToInbox(shot.id) end
+      else
+        if lib.Button(shot.albumId and 'Переместить в другой альбом' or 'Добавить в альбом', lib.ImVec2(-1, 30)) then hub.moveOpen = not hub.moveOpen end
+        if hub.moveOpen then
+          if #hub.albums == 0 then wrappedText(lib, 'Сначала создайте альбом во вкладке «Альбомы».', true) end
+          for _, album in ipairs(hub.albums) do
+            if lib.Button(album.title .. '##move' .. album.id, lib.ImVec2(-1, 30)) and not hub.photoBusy then movePhoto(shot.id, album.id) end
           end
         end
-      end
-    else
-      lib.SameLine()
-      if lib.Button('Убрать', lib.ImVec2(140, 32)) then
-        photoToInbox(shot.id)
       end
     end
   end
@@ -3736,6 +3840,69 @@ function drawForumBar(lib)
   end
 end
 
+function albumFields(lib)
+  lib.PushItemWidth(-1)
+  if ui.albumTitle then
+    if lib.InputTextWithHint then lib.InputTextWithHint('##atitle', 'Название альбома', ui.albumTitle, 81)
+    else lib.InputText('##atitle', ui.albumTitle, 81) end
+  end
+  if ui.albumDesc then
+    if lib.InputTextWithHint then lib.InputTextWithHint('##adesc', 'Описание · необязательно', ui.albumDesc, 281)
+    else lib.InputText('##adesc', ui.albumDesc, 281) end
+  end
+  lib.PopItemWidth()
+end
+
+function albumList(lib)
+  lib.Text('Новый альбом')
+  albumFields(lib)
+  drawVisibility(lib, 'newalbum', hub.newAlbumVis, hub.albumBusy, function(vis) hub.newAlbumVis = vis end)
+  if goldBtn(lib, hub.albumBusy and 'Создаю…' or 'Создать альбом', -1, 36) then createAlbum() end
+  if hub.albumMsg ~= '' then wrappedText(lib, hub.albumMsg, true) end
+  lib.Dummy(lib.ImVec2(0, 8))
+  lib.Separator()
+  lib.Dummy(lib.ImVec2(0, 4))
+  if #hub.albums == 0 and not hub.loading then wrappedText(lib, 'Альбомов пока нет', true) end
+  for _, album in ipairs(hub.albums) do
+    lib.PushIDStr(album.id)
+    -- Titles can be long: keep them out of the button's fixed-height label.
+    wrappedText(lib, album.title)
+    lib.TextDisabled(tostring(album.count) .. ' снимков · ' .. visName(album.vis))
+    if lib.Button('Открыть альбом', lib.ImVec2(-1, 30)) then openAlbum(album) end
+    lib.Dummy(lib.ImVec2(0, 6))
+    lib.Separator()
+    lib.PopID()
+  end
+end
+
+function albumEditor(lib)
+  local album = hub.openAlbum
+  if lib.Button('К альбомам', lib.ImVec2(130, 28)) then
+    hub.openAlbum = nil; hub.confirmDel = false; hub.albumMsg = ''
+    if ui.albumTitle then setBuf(ui.albumTitle, '', 81) end
+    if ui.albumDesc then setBuf(ui.albumDesc, '', 281) end
+    return
+  end
+  lib.SameLine()
+  lib.TextDisabled(tostring(album.count) .. ' снимков')
+  albumFields(lib)
+  drawVisibility(lib, 'album' .. album.id, album.vis, hub.albumBusy or hub.photoBusy, setAlbumVis)
+  wrappedText(lib, 'Доступ к альбому применяется и к опубликованным снимкам в нём.', true)
+  local width = availableWidth(lib)
+  local w = (width - 16) / 3
+  if goldBtn(lib, 'Сохранить', w, 32) then saveAlbum() end
+  lib.SameLine(0, 8)
+  if lib.Button('Ссылка', lib.ImVec2(w, 32)) then hubClip(SITE .. '/a/' .. album.id); chat('Ссылка на альбом скопирована') end
+  lib.SameLine(0, 8)
+  if lib.Button(hub.confirmDel and 'Подтвердить' or 'Удалить', lib.ImVec2(w, 32)) then deleteAlbum() end
+  if hub.albumMsg ~= '' then wrappedText(lib, hub.albumMsg, true) end
+  lib.Separator()
+  -- The parent scrolls the complete editor on short screens.
+  lib.BeginChild('##albumphotos', lib.ImVec2(0, math.max(360, lib.GetContentRegionAvail().y - 8)), false)
+  drawShotPane(lib, hub.albumShots, 'album')
+  lib.EndChild()
+end
+
 function drawReferenzHub()
   local lib = imgui
   if not lib then return end
@@ -3745,180 +3912,74 @@ function drawReferenzHub()
     drawForumBar(lib)
     drawBrowseHit(lib)
     drawForumSide(lib)
+    local railCol, railVar = pushHardStyle(lib)
     drawForumRail(lib, sw)
     if az.status == 'setup' or az.status == 'starting' or az.status == 'fatal' then
       lib.SetNextWindowPos(lib.ImVec2(sw / 2, 48), 1, lib.ImVec2(0.5, 0))
       if lib.Begin('##azstat', nil, 1 + 2 + 4 + 32 + 64) then
         if az.status == 'fatal' then
-          lib.TextColored(v4(lib, PAL.err), 'Браузер: ' .. tostring(az.err))
+          wrappedText(lib, 'Браузер: ' .. tostring(az.err))
           if lib.Button('Перезапустить браузер') then azRestart() end
           if lib.Button('Компоненты заново') then az.force_setup = true; azRestart() end
-        elseif az.status == 'setup' then
-          lib.TextDisabled('Скачиваю WebView2…')
-        else
-          lib.TextDisabled('Запуск браузера…')
-        end
+        else lib.TextDisabled(az.status == 'setup' and 'Скачиваю WebView2…' or 'Запуск браузера…') end
       end
       lib.End()
     end
+    popHardStyle(lib, railCol, railVar)
     return
   end
   local nCol, nVar = pushHardStyle(lib)
-  local ww, hh = math.min(980, sw - 40), math.min(620, sh - 40)
-  lib.SetNextWindowSize(lib.ImVec2(ww, hh), 4)
+  local ww, hh = math.min(1000, sw - 24), math.min(680, sh - 24)
+  lib.SetNextWindowSize(lib.ImVec2(ww, hh), 1)
   lib.SetNextWindowPos(lib.ImVec2(sw / 2, sh / 2), 2, lib.ImVec2(0.5, 0.5))
   if not lib.Begin('##referenzhub', ui.hub, windowFlags(lib)) then
-    lib.End()
-    popHardStyle(lib, nCol, nVar)
-    return
+    lib.End(); popHardStyle(lib, nCol, nVar); return
   end
-  kickLogo()
-  if logo.tex and lib.Image then
-    lib.Image(logo.tex, lib.ImVec2(42, 24))
-    lib.SameLine(0, 8)
-  end
-  if lib.TextColored then
-    lib.TextColored(v4(lib, PAL.text), 'referenz')
-    lib.SameLine(0, 0)
-    lib.TextColored(v4(lib, PAL.gold), '.pics')
-  else
-    lib.Text('referenz.pics')
-  end
-  lib.SameLine()
+  lib.SetCursorPos(lib.ImVec2(18, 18))
+  lib.TextColored(v4(lib, PAL.text), 'referenz')
+  lib.SameLine(0, 0)
+  lib.TextColored(v4(lib, PAL.gold), '.pics')
+  lib.SameLine(0, 14)
   lib.TextDisabled('v' .. tostring(thisScript().version or ''))
-  lib.SameLine()
-  lib.TextDisabled(tostring(cfg.referenz.username or ''))
-  lib.SameLine(ww - 118)
-  if lib.Button('Обновить', lib.ImVec2(70, 26)) then loadHub() end
-  lib.SameLine()
-  if lib.Button('X', lib.ImVec2(28, 26)) then closeReferenzHub() end
-  if lib.Dummy then lib.Dummy(lib.ImVec2(0, 4)) end
-  drawHostSwitch(lib, 120, 26)
-  lib.SameLine()
-  if lib.Button('Выйти', lib.ImVec2(90, 26)) then doLogout() end
-  if useImgbb() then
-    hub.tab = 'shots'
-    hub.openAlbum = nil
-  end
-
-  local rail = 136
-  lib.BeginChild('##site', lib.ImVec2(ww - rail - 36, -1), false)
-  if hub.tab == 'shots' then
-    if goldBtn(lib, 'Снимки', 110, 28) then end
-  elseif lib.Button('Снимки', lib.ImVec2(110, 28)) then
-    hub.tab = 'shots'
-  end
-  if not useImgbb() then
-    lib.SameLine(0, 6)
-    if hub.tab == 'albums' then
-      if goldBtn(lib, 'Альбомы', 110, 28) then
-        if hub.openAlbum then
-          hub.openAlbum = nil
-          hub.confirmDel = false
-          hub.albumMsg = ''
-          if ui.albumTitle then setBuf(ui.albumTitle, '', 81) end
-          if ui.albumDesc then setBuf(ui.albumDesc, '', 281) end
-        end
-      end
-    elseif lib.Button('Альбомы', lib.ImVec2(110, 28)) then
-      hub.tab = 'albums'
-    end
-  end
-  if hub.loading then
-    lib.TextDisabled('Загрузка…')
-  elseif hub.note ~= '' and ((hub.tab == 'shots' and #hub.shots == 0) or (hub.tab == 'albums' and #hub.albums == 0)) then
-    lib.TextDisabled(hub.note)
-  end
-  if hub.tab == 'shots' then
-    drawShotPane(lib, hub.shots, 'inbox')
-  elseif hub.openAlbum then
-    local album = hub.openAlbum
-    if lib.Button('К списку', lib.ImVec2(110, 26)) then
-      hub.openAlbum = nil
-      hub.confirmDel = false
-      hub.albumMsg = ''
-      if ui.albumTitle then setBuf(ui.albumTitle, '', 81) end
-      if ui.albumDesc then setBuf(ui.albumDesc, '', 281) end
-    end
-    lib.SameLine()
-    lib.TextDisabled(visName(album.vis) .. '  ·  ' .. tostring(album.count or #hub.albumShots))
-    if ui.albumTitle then
-      if lib.InputTextWithHint then
-        lib.InputTextWithHint('##atitle', 'название', ui.albumTitle, 81)
-      else
-        lib.InputText('##atitle', ui.albumTitle, 81)
-      end
-      if ui.albumDesc then
-        if lib.InputTextWithHint then
-          lib.InputTextWithHint('##adesc', 'описание', ui.albumDesc, 281)
-        else
-          lib.InputText('##adesc', ui.albumDesc, 281)
-        end
-      end
-    end
-    if goldBtn(lib, 'Сохранить', 120, 28) then saveAlbum() end
-    lib.SameLine()
-    if lib.Button('Только я', lib.ImVec2(100, 28)) then setAlbumVis('private') end
-    lib.SameLine()
-    if lib.Button('По ссылке', lib.ImVec2(110, 28)) then setAlbumVis('link') end
-    lib.SameLine()
-    if lib.Button('Лента', lib.ImVec2(80, 28)) then setAlbumVis('public') end
-    if goldBtn(lib, 'Ссылка', 90, 28) then
-      hubClip(SITE .. '/a/' .. album.id)
-      chat('Ссылка на альбом скопирована')
-    end
-    lib.SameLine()
-    if lib.Button(hub.confirmDel and 'Точно удалить' or 'Удалить', lib.ImVec2(140, 28)) then
-      deleteAlbum()
-    end
-    if hub.albumMsg ~= '' then lib.TextDisabled(hub.albumMsg) end
-    drawShotPane(lib, hub.albumShots, 'album')
-  else
-    lib.TextDisabled('Новый альбом')
-    if ui.albumTitle then
-      if lib.InputTextWithHint then
-        lib.InputTextWithHint('##atitle', 'название', ui.albumTitle, 81)
-      else
-        lib.InputText('##atitle', ui.albumTitle, 81)
-      end
-      if ui.albumDesc then
-        if lib.InputTextWithHint then
-          lib.InputTextWithHint('##adesc', 'описание, можно пустое', ui.albumDesc, 281)
-        else
-          lib.InputText('##adesc', ui.albumDesc, 281)
-        end
-      end
-    end
-    if goldBtn(lib, 'Создать', 140, 32) then createAlbum() end
-    if hub.albumMsg ~= '' then lib.TextDisabled(hub.albumMsg) end
-    if #hub.albums == 0 and not hub.loading then
-      lib.TextDisabled('Альбомов пока нет')
-    end
-    for _, album in ipairs(hub.albums) do
-      if lib.Button(album.title .. '  ·  ' .. album.count .. '  ·  ' .. visName(album.vis), lib.ImVec2(-1, 36)) then
-        openAlbum(album)
-      end
-    end
-  end
-  lib.EndChild()
+  lib.SameLine(ww - 160)
+  if lib.Button('Обновить', lib.ImVec2(100, 30)) then loadHub() end
   lib.SameLine(0, 8)
-  lib.BeginChild('##forums', lib.ImVec2(rail, -1), true)
-  if logo.tex and lib.Image then
-    local lw = rail - 16
-    local lh = math.floor(lw * 9 / 16)
-    lib.Image(logo.tex, lib.ImVec2(lw, lh))
-    if lib.Dummy then lib.Dummy(lib.ImVec2(0, 6)) end
+  if lib.Button('X', lib.ImVec2(28, 30)) then closeReferenzHub() end
+  if useImgbb() then hub.tab = 'shots'; hub.openAlbum = nil end
+
+  local rail = ww < 760 and 130 or 164
+  lib.SetCursorPos(lib.ImVec2(18, 64))
+  beginCard(lib, '##navigation', lib.ImVec2(rail, hh - 82))
+  wrappedText(lib, tostring(cfg.referenz.username or ''), true)
+  lib.Dummy(lib.ImVec2(0, 8))
+  local function nav(id, label)
+    local pressed
+    if hub.tab == id then pressed = goldBtn(lib, label, -1, 38)
+    else pressed = lib.Button(label, lib.ImVec2(-1, 38)) end
+    if pressed then hub.tab = id end
   end
-  lib.TextDisabled('форумы')
+  nav('shots', 'Снимки')
+  if not useImgbb() then nav('albums', 'Альбомы') end
+  if lib.Button('Настройки', lib.ImVec2(-1, 32)) then closeReferenzHub(); openLoginWindow() end
+  lib.Dummy(lib.ImVec2(0, 10))
+  lib.Separator()
+  lib.TextDisabled('Форумы')
   for _, forum in ipairs(FORUMS) do
-    if hub.forum == forum.name then
-      goldBtn(lib, forum.name, -1, 32)
-    elseif lib.Button(forum.name, lib.ImVec2(-1, 32)) then
-      hub.forum = forum.name
-      openReferenzCef(forum.url)
-    end
+    if lib.Button(forum.name, lib.ImVec2(-1, 32)) then hub.forum = forum.name; openReferenzCef(forum.url) end
   end
+  lib.Dummy(lib.ImVec2(0, 10))
+  wrappedText(lib, 'F8 — снимок\nAlt — курсор', true)
   drawUpdatePanel(lib, true)
+  lib.EndChild()
+  lib.SameLine(0, 18)
+  lib.BeginChild('##workspace', lib.ImVec2(ww - rail - 54, hh - 82), false)
+  lib.Text(hub.tab == 'shots' and 'Мои снимки' or (hub.openAlbum and 'Альбом' or 'Мои альбомы'))
+  if hub.loading then lib.TextDisabled('Обновляю список…')
+  elseif hub.note ~= '' then wrappedText(lib, hub.note, true) end
+  lib.Dummy(lib.ImVec2(0, 4))
+  if hub.tab == 'shots' then drawShotPane(lib, hub.shots, 'inbox')
+  elseif hub.openAlbum then albumEditor(lib)
+  else albumList(lib) end
   lib.EndChild()
   lib.End()
   popHardStyle(lib, nCol, nVar)
