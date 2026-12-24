@@ -5,7 +5,7 @@
 
 script_name('referenz.pics')
 script_author('referenz.pics')
-script_version('2.85')
+script_version('2.86')
 local SCRIPT_VERSION = tostring(thisScript().version or '')
 
 local ffi = require 'ffi'
@@ -37,6 +37,7 @@ local cfg = inicfg.load({
     cefX = -1,
     cefY = -1,
     autoUpdate = '1',
+    shotKey = 119,
   }
 }, 'referenz')
 
@@ -80,6 +81,8 @@ if not old_imgui_ok then old_imgui = nil end
 local ui = { ready = false, showClassic = false, msg = '' }
 local uiDrawing = false
 local uiActions = {}
+local pendingUploads = {}
+local PENDING_DIR = getWorkingDirectory() .. '\\referenz-pending'
 
 function deferUiAction(fn, ...)
   if not uiDrawing then return false end
@@ -506,6 +509,45 @@ function remoteName()
   return 'сайт'
 end
 
+function validShotKey(vk)
+  return type(vk) == 'number' and vk == math.floor(vk) and vk >= 8 and vk <= 255
+    and vk ~= 16 and vk ~= 17 and vk ~= 18 and vk ~= 91 and vk ~= 92
+    and not (vk >= 160 and vk <= 165)
+end
+
+function shotKey()
+  local vk = tonumber(cfg.referenz.shotKey)
+  return validShotKey(vk) and vk or VK_F8
+end
+
+function shotKeyLabel(vk)
+  vk = vk or shotKey()
+  if vk >= 112 and vk <= 135 then return 'F' .. tostring(vk - 111) end
+  if vk >= 48 and vk <= 90 and (vk <= 57 or vk >= 65) then return string.char(vk) end
+  if vk >= 96 and vk <= 105 then return 'Num ' .. tostring(vk - 96) end
+  local names = {[8]='Backspace',[9]='Tab',[13]='Enter',[19]='Pause',[20]='Caps Lock',[27]='Esc',[32]='Пробел',[33]='Page Up',[34]='Page Down',[35]='End',[36]='Home',[37]='Left',[38]='Up',[39]='Right',[40]='Down',[45]='Insert',[46]='Delete',[106]='Num *',[107]='Num +',[109]='Num -',[110]='Num .',[111]='Num /'}
+  return names[vk] or ('Клавиша ' .. tostring(vk))
+end
+
+function applyShotKey()
+  if not ui.pendingShotKey then return end
+  cfg.referenz.shotKey = ui.pendingShotKey
+  ui.pendingShotKey = nil
+  saveCfg()
+end
+
+function shotInputBlocked()
+  if ui.textInputActive then return true end
+  if keyDown(0x10) or keyDown(0x11) or keyDown(0x12) then return true end
+  for _, check in ipairs({sampIsChatInputActive or false, sampIsDialogActive or false}) do
+    if type(check) == 'function' then
+      local ok, active = pcall(check)
+      if ok and (active == true or active == 1) then return true end
+    end
+  end
+  return false
+end
+
 function syncSettings()
   if deferUiAction(syncSettings) then return end
   if not loggedIn() then return end
@@ -577,6 +619,7 @@ local texBuf = ffi.new('uint8_t[?]', 4 * 1024 * 1024)
 
 function closeWindow()
   if deferUiAction(closeWindow) then return end
+  ui.keyCapture = false
   grabImgbb()
   syncSettings()
   if ui.ready == 'mimgui' then
@@ -690,6 +733,7 @@ function doLogout()
   loginJob = nil
   hub.shots, hub.albums, hub.sideShots, hub.albumShots = {}, {}, {}, {}
   hub.raw, hub.miss, hub.tex, hub.mem = {}, {}, {}, {}
+  hub.texUsed, hub.texClock, hub.thumbWanted = {}, 0, nil
   hub.pendingId = nil
   texFlag[0] = 0
   hub.pick, hub.openAlbum, hub.sideAlbum = nil, nil, nil
@@ -1046,7 +1090,7 @@ function drawLoginWindow(lib)
     end
 
     lib.Text(loggedIn() and 'Настройки аккаунта' or 'Добро пожаловать')
-    lib.TextDisabled('Куда сохранять снимки по F8')
+    lib.TextDisabled('Куда сохранять снимки по ' .. shotKeyLabel())
     drawHostSwitch(lib, 173, 32)
     if useImgbb() then
       if lib.Dummy then lib.Dummy(lib.ImVec2(0, 6)) end
@@ -1064,6 +1108,11 @@ function drawLoginWindow(lib)
       if lib.PopItemWidth then lib.PopItemWidth() end
     end
     if lib.Dummy then lib.Dummy(lib.ImVec2(0, 8)) end
+    lib.TextDisabled('Клавиша снимка')
+    if lib.Button(ui.keyCapture and 'Нажмите нужную клавишу…' or (shotKeyLabel() .. ' · изменить'), lib.ImVec2(-1, 32)) then
+      ui.keyCapture = true
+    end
+    if ui.keyCapture and lib.Button('Отмена назначения', lib.ImVec2(-1, 28)) then ui.keyCapture = false end
 
     if loggedIn() then
       lib.TextDisabled('аккаунт')
@@ -1073,9 +1122,9 @@ function drawLoginWindow(lib)
         lib.Text(tostring(cfg.referenz.username))
       end
       if useImgbb() then
-        lib.TextDisabled('F8 отдаёт ссылку ' .. remoteName())
+        lib.TextDisabled(shotKeyLabel() .. ' отдаёт ссылку ' .. remoteName())
       else
-        lib.TextDisabled('F8 снимает кадр и грузит на сайт')
+        lib.TextDisabled(shotKeyLabel() .. ' снимает кадр и грузит на сайт')
       end
       if ui.msg ~= '' then
         lib.TextColored(v4(lib, PAL.ok), ui.msg)
@@ -1176,6 +1225,14 @@ hub = {
   sideShots = {},
   sideNote = '',
   miss = {},
+  shotLimit = 20,
+  albumShotLimit = 20,
+  albumLimit = 20,
+  sideShotLimit = 20,
+  albumCursor = 0,
+  thumbWanted = nil,
+  texUsed = {},
+  texClock = 0,
 }
 
 pcall(function()
@@ -2740,7 +2797,6 @@ function parseShots(body)
         albumId = type(row.albumId) == 'string' and row.albumId or nil,
         name = row.originalName or '', canPublic = row.canPublic == true,
       }
-      if #list >= 24 then break end
     end
   end
   return list
@@ -2755,7 +2811,6 @@ function parseAlbums(body)
   for _, row in ipairs(rows) do
     if type(row) == 'table' and type(row.id) == 'string' and row.id:match('^%w+$') and type(row.title) == 'string' then
       list[#list + 1] = { id = row.id, title = row.title, count = tostring(row.count or 0), vis = row.visibility or 'private', desc = row.description or '' }
-      if #list >= 24 then break end
     end
   end
   return list
@@ -2811,6 +2866,7 @@ function looksImage(bin)
   if type(bin) ~= 'string' or #bin < 32 then return false end
   if bin:sub(1, 2) == '\255\216' or bin:sub(1, 2) == 'BM' or bin:sub(1, 4) == 'GIF8' then return true end
   if bin:sub(1, 8) == '\137PNG\r\n\26\n' then return true end
+  if bin:sub(1, 4) == 'RIFF' and bin:sub(9, 12) == 'WEBP' then return true end
   return false
 end
 
@@ -2866,18 +2922,68 @@ function bakePendingTex()
   if texFlag[0] ~= 1 or not imgui or not hub.pendingId then return end
   local n = tonumber(texLen[0]) or 0
   local id = hub.pendingId
+  local count, oldest, age = 0, nil, math.huge
+  for key in pairs(hub.tex) do
+    count = count + 1
+    if key ~= hub.pick and not (hub.thumbWanted and hub.thumbWanted[key]) and (hub.texUsed[key] or 0) < age then
+      oldest, age = key, hub.texUsed[key] or 0
+    end
+  end
+  if count >= 64 and not oldest then
+    for key in pairs(hub.tex) do if key ~= hub.pick then oldest = key; break end end
+  end
+  if count >= 64 and oldest then
+    if imgui.ReleaseTexture then pcall(imgui.ReleaseTexture, hub.tex[oldest]) end
+    hub.tex[oldest], hub.texUsed[oldest] = nil, nil
+  end
   local ok, tex = pcall(imgui.CreateTextureFromFileInMemory, texBuf, n)
   if ok and tex ~= nil then
     hub.tex[id] = tex
+    hub.texClock = hub.texClock + 1
+    hub.texUsed[id] = hub.texClock
     texFlag[0] = 2
   else
     texFlag[0] = 3
   end
 end
 
+function thumbnailList()
+  if cefOpen then
+    if hub.side == 'albums' then return hub.sideShots, hub.sideShotLimit or 20 end
+    return hub.shots, hub.shotLimit or 20
+  end
+  if hub.tab == 'albums' and hub.openAlbum then return hub.albumShots, hub.albumShotLimit or 20 end
+  if hub.tab == 'shots' then return hub.shots, hub.shotLimit or 20 end
+  return {}, 0
+end
+
+function nextThumbnail()
+  local list, limit = thumbnailList()
+  local function needed(shot)
+    return not hub.tex[shot.id] and not hub.raw[shot.id] and not shot.miss and not hub.miss[shot.id]
+  end
+  for i, shot in ipairs(list) do
+    if i > limit then break end
+    if shot.id == hub.pick and needed(shot) then return shot end
+  end
+  for i, shot in ipairs(list) do
+    if i > limit then break end
+    if needed(shot) and (not hub.thumbWanted or hub.thumbWanted[shot.id]) then return shot end
+  end
+end
+
+function wantThumbnail(lib, id)
+  if hub.thumbWanted and (not lib.IsItemVisible or lib.IsItemVisible()) then hub.thumbWanted[id] = true end
+end
+
 function takeThumb()
   if not ui.hub or not ui.hub[0] then return end
   if thumbThread then
+    if thumbThread.gen ~= (hub.loginGen or 0) then
+      pcall(function() thumbThread.th:cancel(0) end)
+      thumbThread = nil
+      return
+    end
     if monotime() >= thumbThread.deadline then
       pcall(function() thumbThread.th:cancel(0) end)
       thumbThread.item.miss = true
@@ -2911,31 +3017,7 @@ function takeThumb()
     thumbThread = nil
     return
   end
-  local item, seen = nil, 0
-  for _, shot in ipairs(hub.shots) do
-      if shot.id == hub.pick and not hub.tex[shot.id] and not hub.raw[shot.id] and not shot.miss and not hub.miss[shot.id] then
-      item = shot
-      break
-    end
-  end
-  if not item then
-    for _, shot in ipairs(hub.shots) do
-      seen = seen + 1
-      if seen > 12 then break end
-      if not hub.tex[shot.id] and not hub.raw[shot.id] and not shot.miss and not hub.miss[shot.id] then
-        item = shot
-        break
-      end
-    end
-  end
-  if not item then
-    for _, shot in ipairs(hub.sideShots or {}) do
-      if not hub.tex[shot.id] and not hub.raw[shot.id] and not shot.miss and not hub.miss[shot.id] then
-        item = shot
-        break
-      end
-    end
-  end
+  local item = nextThumbnail()
   if not item then return end
   if not effilLib then
     item.miss = true
@@ -2968,7 +3050,7 @@ function takeThumb()
     item.miss = true
     return
   end
-  thumbThread = { th = th, item = item, id = id, deadline = monotime() + 40 }
+  thumbThread = { th = th, item = item, id = id, gen = hub.loginGen or 0, deadline = monotime() + 40 }
 end
 
 function addShots(body)
@@ -2976,7 +3058,7 @@ function addShots(body)
   for _, shot in ipairs(hub.shots) do seen[shot.id] = true end
   for _, shot in ipairs(parseShots(body or '')) do
     local url = shot.url:lower()
-    if not seen[shot.id] and #hub.shots < 18 and shot.kind ~= 'video' and not url:match('%.mp4[%?#]?') and not url:match('%.webm[%?#]?') then
+    if not seen[shot.id] and shot.kind ~= 'video' and not url:match('%.mp4[%?#]?') and not url:match('%.webm[%?#]?') then
       hub.shots[#hub.shots + 1] = shot
       seen[shot.id] = true
     end
@@ -2988,56 +3070,69 @@ function addShots(body)
   if not keep then hub.pick = hub.shots[1] and hub.shots[1].id or nil end
 end
 
+function loadHubAlbums(limit, gen, token)
+  while #hub.shots < limit and (hub.albumCursor or 0) < #hub.albums do
+    local nextIndex = (hub.albumCursor or 0) + 1
+    local album = hub.albums[nextIndex]
+    wait(0)
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token or useImgbb() then return end
+    local body = httpGet(SITE .. '/api/albums/' .. album.id, authHead())
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token or useImgbb() then return end
+    local err = readErr(body)
+    if err then hub.note = err; return end
+    addShots(body)
+    hub.albumCursor = nextIndex
+  end
+end
+
+function loadMoreShots()
+  if deferUiAction(loadMoreShots) then return end
+  if hub.loading or hub.albumBusy or hub.photoBusy then return end
+  hub.shotLimit = (hub.shotLimit or 20) + 20
+  if useImgbb() or #hub.shots >= hub.shotLimit or (hub.albumCursor or 0) >= #hub.albums then return end
+  hub.loading = true
+  local gen, token = hub.loginGen or 0, cfg.referenz.token
+  lua_thread.create(function()
+    local ok = pcall(loadHubAlbums, hub.shotLimit, gen, token)
+    if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
+    hub.loading = false
+    if not ok then hub.note = 'Не удалось загрузить список. Повторите ещё раз.' end
+  end)
+end
+
 function loadHub()
   if deferUiAction(loadHub) then return end
-  if hub.albumBusy or hub.photoBusy then return end
+  if hub.albumBusy or hub.photoBusy or hub.loading then return end
+  hub.shotLimit, hub.albumLimit, hub.albumCursor = 20, 20, 0
   if useImgbb() then
     hub.shots = readImgbbShots()
-    hub.albums = {}
-    hub.openAlbum = nil
+    hub.albums, hub.openAlbum, hub.sideAlbum = {}, nil, nil
     hub.side = 'shots'
-    hub.sideAlbum = nil
-    hub.tab = 'shots'
-    hub.note = #hub.shots == 0 and 'Пока нет кадров ImgBB. Нажмите F8' or ''
-    hub.loading = false
+    if hub.tab == 'albums' then hub.tab = 'shots' end
+    hub.note = #hub.shots == 0 and 'Пока нет кадров ImgBB. Нажмите ' .. shotKeyLabel() or ''
     return
   end
-  if hub.loading or not loggedIn() then return end
-  hub.loading = true
-  if not useImgbb() then hub.note = '' end
+  if not loggedIn() then return end
+  hub.loading, hub.note = true, ''
+  local gen, token = hub.loginGen or 0, cfg.referenz.token
   lua_thread.create(function()
-    wait(0)
-    local gen, token = hub.loginGen or 0, cfg.referenz.token
-    local hdr = authHead()
-    local shots = httpGet(SITE .. '/api/inbox', hdr)
-    wait(0)
-    local albums = httpGet(SITE .. '/api/albums?user=' .. tostring(cfg.referenz.username), hdr)
+    local ok = pcall(function()
+      wait(0)
+      if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token or useImgbb() then return end
+      local hdr = authHead()
+      local shots = httpGet(SITE .. '/api/inbox', hdr)
+      local albums = httpGet(SITE .. '/api/albums?user=' .. tostring(cfg.referenz.username), hdr)
+      if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token or useImgbb() then return end
+      local err = readErr(shots) or readErr(albums)
+      if err then hub.note = err; return end
+      hub.shots, hub.albums = {}, parseAlbums(albums)
+      addShots(shots)
+      loadHubAlbums(hub.shotLimit, gen, token)
+      if #hub.shots == 0 and #hub.albums == 0 then hub.note = 'Пока пусто' end
+    end)
     if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
-    if useImgbb() then hub.loading = false; return end
-    if not shots or readErr(shots) then
-      if not useImgbb() then
-        hub.note = readErr(shots) or 'Нет связи с сайтом'
-        hub.shots = {}
-      end
-      hub.albums = {}
-    else
-      hub.albums = parseAlbums(albums or '')
-      if not useImgbb() then
-        hub.shots = {}
-        addShots(shots)
-        for i, album in ipairs(hub.albums) do
-          if #hub.shots >= 12 or i > 4 then break end
-          wait(0)
-          local body = httpGet(SITE .. '/api/albums/' .. album.id, hdr) or ''
-          if gen ~= (hub.loginGen or 0) or token ~= cfg.referenz.token then return end
-          addShots(body)
-        end
-        if #hub.shots == 0 and #hub.albums == 0 then
-          hub.note = 'Пока пусто'
-        end
-      end
-    end
     hub.loading = false
+    if not ok then hub.note = 'Не удалось обновить список. Повторите ещё раз.' end
   end)
 end
 
@@ -3290,7 +3385,7 @@ end
 
 function shotsFrom(body, cap)
   local list = {}
-  cap = cap or 24
+  cap = cap or math.huge
   for _, shot in ipairs(parseShots(body or '')) do
     local url = shot.url:lower()
     if #list < cap and shot.kind ~= 'video' and not url:match('%.mp4[%?#]?') and not url:match('%.webm[%?#]?') then
@@ -3303,6 +3398,7 @@ end
 function refreshAlbums()
   local albums = httpGet(SITE .. '/api/albums?user=' .. tostring(cfg.referenz.username), authHead())
   hub.albums = parseAlbums(albums or '')
+  hub.albumCursor = 0
 end
 
 function openAlbum(album)
@@ -3335,7 +3431,8 @@ function openAlbum(album)
     if vis then hub.openAlbum.vis = vis end
     if title and title ~= '' then hub.openAlbum.title = title end
     hub.openAlbum.desc = desc or ''
-    hub.albumShots = shotsFrom(body, 24)
+    hub.albumShots = shotsFrom(body)
+    hub.albumShotLimit = 20
     hub.openAlbum.count = tostring(info.count or #hub.albumShots)
     hub.pick = hub.albumShots[1] and hub.albumShots[1].id or nil
     if ui.albumTitle then setBuf(ui.albumTitle, hub.openAlbum.title, 81) end
@@ -3358,7 +3455,8 @@ function loadSideAlbum(album)
       hub.sideNote = err
       return
     end
-    hub.sideShots = shotsFrom(body, 24)
+    hub.sideShots = shotsFrom(body)
+    hub.sideShotLimit = 20
     hub.sideNote = #hub.sideShots == 0 and 'В альбоме пусто' or ''
   end)
 end
@@ -3566,7 +3664,9 @@ function drawShotPane(lib, list, kind)
   local rail = total < 480 and 108 or 148
   beginCard(lib, '##shotlist', lib.ImVec2(rail, -1))
   if #list == 0 then wrappedText(lib, kind == 'album' and 'В альбоме пока нет снимков' or 'Ваши снимки появятся здесь после F8', true) end
-  for _, item in ipairs(list) do
+  local limit = kind == 'album' and (hub.albumShotLimit or 20) or (hub.shotLimit or 20)
+  for index, item in ipairs(list) do
+    if index > limit then break end
     lib.PushIDStr(item.id)
     local tex = ensureTex(item.id)
     local picked = item.id == hub.pick
@@ -3579,10 +3679,16 @@ function drawShotPane(lib, list, kind)
     end
     local label = (picked and 'Выбран' or item.id:sub(1, 8)) .. '##pick'
     if lib.Button(label, lib.ImVec2(-1, 26)) then clicked = true end
+    wantThumbnail(lib, item.id)
     if clicked then hub.pick = item.id; hub.moveOpen = false; hub.photoMsg = '' end
     if not useImgbb() then lib.TextDisabled(item.review and 'На проверке' or visName(item.vis)) end
     lib.Dummy(lib.ImVec2(0, 4))
     lib.PopID()
+  end
+  if #list > limit or (kind ~= 'album' and not useImgbb() and (hub.albumCursor or 0) < #hub.albums) then
+    if lib.Button(hub.loading and 'Загружаю…' or 'Ещё снимки', lib.ImVec2(-1, 32)) then
+      if kind == 'album' then hub.albumShotLimit = limit + 20 else loadMoreShots() end
+    end
   end
   lib.EndChild()
   lib.SameLine(0, 14)
@@ -3597,6 +3703,9 @@ function drawShotPane(lib, list, kind)
     local tex = hub.tex[shot.id]
     if tex then lib.Image(tex, lib.ImVec2(previewW, previewW * 9 / 16))
     else wrappedText(lib, shot.miss and 'Не удалось загрузить превью. Ссылка доступна ниже.' or 'Загружаю превью…', true) end
+    if (shot.miss or hub.miss[shot.id]) and lib.Button('Повторить превью', lib.ImVec2(-1, 30)) then
+      shot.miss, hub.miss[shot.id] = nil, nil
+    end
     lib.TextDisabled('Снимок ' .. shot.id:sub(1, 12))
     if not useImgbb() then
       drawVisibility(lib, 'photo' .. shot.id, shot.vis, hub.photoBusy or hub.albumBusy, function(vis) setPhotoVis(shot, vis) end)
@@ -3625,6 +3734,10 @@ function drawShotPane(lib, list, kind)
 end
 
 function ensureTex(id)
+  if hub.tex[id] then
+    hub.texClock = hub.texClock + 1
+    hub.texUsed[id] = hub.texClock
+  end
   return hub.tex[id]
 end
 
@@ -3637,6 +3750,7 @@ function openReferenzHub()
   closeWindow()
   ui.hub[0] = true
   mouseHold = true
+  loadPendingUploads()
   loadHub()
 end
 
@@ -3706,6 +3820,7 @@ function drawForumSide(lib)
     if tex then lib.SameLine() end
     local label = item.id:sub(1, 10)
     if lib.Button(label, lib.ImVec2(tex and 112 or 184, rowH)) then copyShot(item) end
+    wantThumbnail(lib, item.id)
     if item.review and lib.TextColored then
       lib.TextColored(v4(lib, PAL.gold), 'на проверке')
     end
@@ -3735,8 +3850,12 @@ function drawForumSide(lib)
     lib.TextDisabled('Загрузка…')
   elseif hub.side == 'shots' then
     if #hub.shots == 0 then lib.TextDisabled(hub.note ~= '' and hub.note or 'Пока пусто') end
-    for _, item in ipairs(hub.shots) do
+    for index, item in ipairs(hub.shots) do
+      if index > (hub.shotLimit or 20) then break end
       shotRow(item)
+    end
+    if #hub.shots > (hub.shotLimit or 20) or (hub.albumCursor or 0) < #hub.albums then
+      if lib.Button('Ещё снимки', lib.ImVec2(-1, 28)) then loadMoreShots() end
     end
   elseif hub.sideAlbum then
     if lib.Button('Назад', lib.ImVec2(70, 24)) then
@@ -3751,9 +3870,11 @@ function drawForumSide(lib)
     end
     lib.TextDisabled(hub.sideAlbum.title or '')
     if hub.sideNote ~= '' then lib.TextDisabled(hub.sideNote) end
-    for _, item in ipairs(hub.sideShots) do
+    for index, item in ipairs(hub.sideShots) do
+      if index > (hub.sideShotLimit or 20) then break end
       shotRow(item)
     end
+    if #hub.sideShots > (hub.sideShotLimit or 20) and lib.Button('Ещё снимки', lib.ImVec2(-1, 28)) then hub.sideShotLimit = (hub.sideShotLimit or 20) + 20 end
   else
     if useImgbb() and not loggedIn() then
       lib.TextDisabled('Альбомы есть только на сайте.')
@@ -3761,7 +3882,8 @@ function drawForumSide(lib)
     elseif #hub.albums == 0 then
       lib.TextDisabled(hub.note ~= '' and hub.note or 'Альбомов нет')
     end
-    for _, album in ipairs(hub.albums) do
+    for index, album in ipairs(hub.albums) do
+      if index > (hub.albumLimit or 20) then break end
       if lib.PushIDStr then lib.PushIDStr('a' .. album.id) end
       local title = album.title or 'альбом'
       if #title > 16 then title = title:sub(1, 16) end
@@ -3775,6 +3897,7 @@ function drawForumSide(lib)
       end
       if lib.PopID then lib.PopID() end
     end
+    if #hub.albums > (hub.albumLimit or 20) and lib.Button('Ещё альбомы', lib.ImVec2(-1, 28)) then hub.albumLimit = (hub.albumLimit or 20) + 20 end
   end
   lib.EndChild()
   lib.End()
@@ -3912,7 +4035,8 @@ function albumList(lib)
   lib.Separator()
   lib.Dummy(lib.ImVec2(0, 4))
   if #hub.albums == 0 and not hub.loading then wrappedText(lib, 'Альбомов пока нет', true) end
-  for _, album in ipairs(hub.albums) do
+  for index, album in ipairs(hub.albums) do
+    if index > (hub.albumLimit or 20) then break end
     lib.PushIDStr(album.id)
     -- Titles can be long: keep them out of the button's fixed-height label.
     wrappedText(lib, album.title)
@@ -3922,6 +4046,7 @@ function albumList(lib)
     lib.Separator()
     lib.PopID()
   end
+  if #hub.albums > (hub.albumLimit or 20) and lib.Button('Ещё альбомы', lib.ImVec2(-1, 32)) then hub.albumLimit = (hub.albumLimit or 20) + 20 end
 end
 
 function albumEditor(lib)
@@ -3955,6 +4080,7 @@ end
 function drawReferenzHub(lib)
   lib = lib or imgui
   if not lib then return end
+  hub.thumbWanted = {}
   hub.decoded = false
   local sw, sh = getScreenResolution()
   if cefOpen then
@@ -3994,7 +4120,10 @@ function drawReferenzHub(lib)
   if lib.Button('Обновить', lib.ImVec2(100, 30)) then loadHub() end
   lib.SameLine(0, 8)
   if lib.Button('X', lib.ImVec2(28, 30)) then closeReferenzHub() end
-  if useImgbb() then hub.tab = 'shots'; hub.openAlbum = nil end
+  if useImgbb() then
+    if hub.tab == 'albums' then hub.tab = 'shots' end
+    hub.openAlbum = nil
+  end
 
   local rail = ww < 760 and 130 or 164
   lib.SetCursorPos(lib.ImVec2(18, 64))
@@ -4009,6 +4138,7 @@ function drawReferenzHub(lib)
   end
   nav('shots', 'Снимки')
   if not useImgbb() then nav('albums', 'Альбомы') end
+  nav('pending', 'Загрузки')
   if lib.Button('Настройки', lib.ImVec2(-1, 32)) then closeReferenzHub(); openLoginWindow() end
   lib.Dummy(lib.ImVec2(0, 10))
   lib.Separator()
@@ -4017,16 +4147,17 @@ function drawReferenzHub(lib)
     if lib.Button(forum.name, lib.ImVec2(-1, 32)) then hub.forum = forum.name; openReferenzCef(forum.url) end
   end
   lib.Dummy(lib.ImVec2(0, 10))
-  wrappedText(lib, 'F8 — снимок\nAlt — курсор', true)
+  wrappedText(lib, shotKeyLabel() .. ' — снимок\nAlt — курсор', true)
   drawUpdatePanel(lib, true)
   lib.EndChild()
   lib.SameLine(0, 18)
   lib.BeginChild('##workspace', lib.ImVec2(ww - rail - 54, hh - 82), false)
-  lib.Text(hub.tab == 'shots' and 'Мои снимки' or (hub.openAlbum and 'Альбом' or 'Мои альбомы'))
+  lib.Text(hub.tab == 'pending' and 'Неотправленные снимки' or (hub.tab == 'shots' and 'Мои снимки' or (hub.openAlbum and 'Альбом' or 'Мои альбомы')))
   if hub.loading then lib.TextDisabled('Обновляю список…')
   elseif hub.note ~= '' then wrappedText(lib, hub.note, true) end
   lib.Dummy(lib.ImVec2(0, 4))
-  if hub.tab == 'shots' then drawShotPane(lib, hub.shots, 'inbox')
+  if hub.tab == 'pending' then drawPendingUploads(lib)
+  elseif hub.tab == 'shots' then drawShotPane(lib, hub.shots, 'inbox')
   elseif hub.openAlbum then albumEditor(lib)
   else albumList(lib) end
   lib.EndChild()
@@ -4256,6 +4387,119 @@ function newShotPath(ext)
   return getWorkingDirectory() .. '\\referenz_up_' .. tostring(os.time()) .. '_' .. shotSerial .. (ext or '.jpg')
 end
 
+
+function pendingPath(entry)
+  if type(entry) ~= 'table' or type(entry.id) ~= 'string' or not entry.id:match('^[%d_]+$') then return nil end
+  local ext = type(entry.filename) == 'string' and entry.filename:match('(%.[a-z]+)$') or nil
+  if ext ~= '.jpg' and ext ~= '.jpeg' and ext ~= '.png' and ext ~= '.bmp' then return nil end
+  if entry.filename ~= entry.id .. ext then return nil end
+  return PENDING_DIR .. '/' .. entry.filename, ext
+end
+
+function savePendingMeta(entry)
+  if not pendingPath(entry) then return false end
+  local path = PENDING_DIR .. '/' .. entry.id .. '.json'
+  local text = '{"id":"' .. entry.id .. '","filename":"' .. entry.filename .. '","host":"' .. entry.host
+    .. '","owner":"' .. jsonEscape(entry.owner or '') .. '"}'
+  local file = io.open(path .. '.new', 'wb')
+  if not file then return false end
+  local written = file:write(text)
+  local closed = file:close()
+  if not written or not closed then return false end
+  return kernel32.MoveFileExW(wide(path .. '.new'), wide(path), 1 + 8) ~= 0
+end
+
+function loadPendingUploads()
+  if busy then return end
+  local rows = {}
+  local data = ffi.new('WIN32_FIND_DATAA')
+  local handle = kernel32.FindFirstFileA(PENDING_DIR .. '/*.json', data)
+  if handle ~= nil and handle ~= ffi.cast('void*', -1) then
+    repeat
+      local name = ffi.string(data.cFileName)
+      local entry = parseJson(azRead(PENDING_DIR .. '/' .. name) or '')
+      local path = pendingPath(entry)
+      if path and name == entry.id .. '.json' and (entry.host == 'referenz' or entry.host == 'imgbb')
+        and type(entry.owner) == 'string' and #entry.owner <= 20 and (entry.owner == '' or entry.owner:match('^[%w_]+$')) then
+        local file = io.open(path, 'rb')
+        if file then file:close(); rows[#rows + 1] = entry end
+      end
+    until kernel32.FindNextFileA(handle, data) == 0
+    kernel32.FindClose(handle)
+  end
+  table.sort(rows, function(a, b) return a.id < b.id end)
+  pendingUploads = rows
+end
+
+function stagePendingUpload(src)
+  ensureDir(PENDING_DIR)
+  local ext = '.' .. (src:lower():match('%.([a-z]+)$') or 'jpg')
+  shotSerial = shotSerial + 1
+  local id = tostring(os.time()) .. '_' .. tostring(math.floor(monotime() * 1000)) .. '_' .. tostring(shotSerial)
+  local entry = {id=id, filename=id .. ext, host=useImgbb() and 'imgbb' or 'referenz', owner=tostring(cfg.referenz.username or ''):lower()}
+  local path = pendingPath(entry)
+  if not path then return nil end
+  local input = io.open(src, 'rb')
+  if not input then return nil end
+  local bytes = input:read('*a')
+  input:close()
+  if not bytes or #bytes < 32 then return nil end
+  local output = io.open(path, 'wb')
+  if not output then return nil end
+  local written = output:write(bytes)
+  local closed = output:close()
+  if not written or not closed or not savePendingMeta(entry) then
+    pcall(os.remove, path)
+    return nil
+  end
+  pendingUploads[#pendingUploads + 1] = entry
+  return entry
+end
+
+function sendPendingUpload(entry)
+  local path, ext = pendingPath(entry)
+  if not path then return false end
+  local host = useImgbb() and 'imgbb' or 'referenz'
+  if entry.host ~= host then chat('Выберите ' .. entry.host .. ' в настройках для повтора'); return false end
+  if entry.owner ~= '' and entry.owner ~= tostring(cfg.referenz.username or ''):lower() then
+    chat('Этот кадр сохранён для аккаунта @' .. entry.owner)
+    return false
+  end
+  local ok, result = pcall(queueUpload, path, ext, entry)
+  if ok and result == true then
+    pcall(os.remove, path)
+    pcall(os.remove, PENDING_DIR .. '/' .. entry.id .. '.json')
+    for i = #pendingUploads, 1, -1 do if pendingUploads[i].id == entry.id then table.remove(pendingUploads, i) end end
+    return true
+  end
+  chat('Кадр сохранён. Повторите отправку в /referenz → Загрузки')
+  return false
+end
+
+function retryPendingUpload(entry)
+  if deferUiAction(retryPendingUpload, entry) then return end
+  if busy then return end
+  busy = true
+  lua_thread.create(function()
+    local ok = pcall(sendPendingUpload, entry)
+    busy = false
+    if not ok then chat('Не удалось отправить. Сохранённый кадр остаётся в очереди.') end
+  end)
+end
+
+function drawPendingUploads(lib)
+  wrappedText(lib, 'Неотправленные снимки сохраняются в moonloader/referenz-pending. Отправка повторяется по кнопке.', true)
+  wrappedText(lib, 'Если ответ сайта потерялся, проверьте последние снимки перед повтором.', true)
+  if #pendingUploads == 0 then lib.TextDisabled('Неотправленных снимков нет') end
+  for _, entry in ipairs(pendingUploads) do
+    lib.PushIDStr(entry.id)
+    lib.TextUnformatted(entry.filename)
+    wrappedText(lib, entry.host .. (entry.owner ~= '' and (' · @' .. entry.owner) or ''), true)
+    if lib.Button(busy and 'Отправляю…' or 'Повторить отправку', lib.ImVec2(-1, 34)) then retryPendingUpload(entry) end
+    lib.Separator()
+    lib.PopID()
+  end
+end
 
 function copyShot(src)
   local ext = src:match('(%.[^\\/%.]+)$') or '.png'
@@ -4568,7 +4812,7 @@ function uploadFallback(path, filename, key)
     '{"image":"' .. b64encode(bytes) .. '","filename":"' .. jsonEscape(filename) .. '","mime":"' .. mime .. '","source":"samp"}')
 end
 
-function queueUpload(path, ext)
+function queueUpload(path, ext, pending)
   if not path then return false end
   local imgbb = useImgbb()
   local key = imgbb and imgbbKey() or nil
@@ -4578,6 +4822,10 @@ function queueUpload(path, ext)
       doAuth('login', cfg.referenz.username, cfg.referenz.password, true)
     end
     if not loggedIn() then openLoginWindow(); return false end
+  end
+  if pending and pending.owner == '' and cfg.referenz.username ~= '' then
+    pending.owner = tostring(cfg.referenz.username):lower()
+    if not savePendingMeta(pending) then return false end
   end
   local gen = hub.loginGen or 0
   local filename = 'samp-' .. tostring(os.time()) .. (ext or '.jpg'):lower()
@@ -4613,14 +4861,20 @@ function startUpload(src, reserved)
   busy = true
   local tmp
   local ok, result = pcall(function()
-    local ext = src:match('(%.[^\\/%.]+)$') or '.jpg'
-    if ownedShots[src] then tmp = src else tmp, ext = copyShot(src) end
+    if ownedShots[src] then tmp = src else tmp = copyShot(src) end
     if not tmp then chat('Не удалось прочитать скрин'); return false end
-    return queueUpload(tmp, ext)
+    local entry = stagePendingUpload(tmp)
+    if not entry then
+      ownedShots[tmp] = nil
+      chat('Не удалось создать очередь. Кадр сохранён: ' .. tmp)
+      return false
+    end
+    if ownedShots[tmp] then pcall(os.remove, tmp); ownedShots[tmp] = nil end
+    return sendPendingUpload(entry)
   end)
-  if tmp and ownedShots[tmp] then pcall(os.remove, tmp); ownedShots[tmp] = nil end
+  if not ok and tmp then ownedShots[tmp] = nil end
   busy = false
-  if not ok then chat('Ошибка загрузки. Попробуйте ещё раз.') end
+  if not ok then chat('Ошибка загрузки. Локальный кадр сохранён.') end
   return ok and result == true
 end
 
@@ -4632,12 +4886,21 @@ end
 
 function onWindowMessage(msg, wparam, lparam)
   if msg == 0x0008 then azReleaseKeyboard() end
-  local f8Key = tonumber(wparam) == VK_F8 and (msg == 0x100 or msg == 0x101 or msg == 0x104 or msg == 0x105)
-  if not f8Key and azRelayKeyboard(msg, wparam, lparam) then
+  local vk = tonumber(wparam) or 0
+  if ui.keyCapture and (msg == WM_KEYDOWN or msg == 0x104) then
+    if validShotKey(vk) then
+      ui.pendingShotKey = vk
+      ui.keyCapture = false
+    end
     if consumeWindowMessage then consumeWindowMessage(true, false) end
     return
   end
-  if tonumber(wparam) ~= VK_F8 or msg ~= WM_KEYDOWN then return end
+  local captureKey = vk == shotKey() and (msg == 0x100 or msg == 0x101 or msg == 0x104 or msg == 0x105)
+  if (not captureKey or azKeyboardActive()) and azRelayKeyboard(msg, wparam, lparam) then
+    if consumeWindowMessage then consumeWindowMessage(true, false) end
+    return
+  end
+  if not captureKey or msg ~= WM_KEYDOWN or shotInputBlocked() then return end
   if math.floor((tonumber(lparam) or 0) / 1073741824) % 2 == 1 then return end
   if windowOpen() or (ui.hub and ui.hub[0]) or cefOpen then needClose = true; return end
   if not busy and not f8Wait then f8Clock = monotime(); f8Wait = true end
@@ -4876,6 +5139,7 @@ function main()
     checkUpdate(true)
   end)
   pcall(fillAuthFields)
+  loadPendingUploads()
   if cfg.referenz.username ~= '' and cfg.referenz.password ~= '' then
     startQuietLogin()
   end
@@ -4883,6 +5147,7 @@ function main()
   while true do
     wait(0)
     flushUiActions()
+    applyShotKey()
     if cefOpen or az.status == 'setup' or az.status == 'starting' or az.status == 'ready' or az.pending then
       pumpBrowse()
     end
@@ -4916,7 +5181,7 @@ function main()
       needClose = false
       pcall(closeWindow)
       pcall(closeReferenzHub)
-      chat('Закройте окно и нажмите F8 ещё раз')
+      chat('Закройте окно и нажмите ' .. shotKeyLabel() .. ' ещё раз')
     elseif f8Wait then
       f8Wait = false
       if not busy then
@@ -4925,7 +5190,7 @@ function main()
           local ok, path = pcall(takeGdiShot)
           if not ok or not path then
             busy = false
-            chat('Не удалось снять кадр. Откройте окно игры и повторите F8.')
+            chat('Не удалось снять кадр. Откройте окно игры и повторите ' .. shotKeyLabel() .. '.')
             return
           end
           startUpload(path, true)
